@@ -187,6 +187,7 @@ input.on("line", (line) => {
   }
   if (command.type === "get_state") {
     if (startupScenario) return;
+    if (startupName === "startup-settles") settle();
     setTimeout(() => send({ id: command.id, type: "response", command: "get_state", success: true, data: {
       model: { provider, id: modelId }, thinkingLevel: thinking, isStreaming: false, isCompacting: false,
       steeringMode: "all", followUpMode: "all", sessionId: "fake", autoCompactionEnabled: true,

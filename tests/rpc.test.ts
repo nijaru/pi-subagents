@@ -123,6 +123,15 @@ test("discards oversized unused history but rejects oversized active records", (
   } finally { f.close(); }
 });
 
+test("a stderr read error is diagnostic, not an uncaught error or protocol failure", () => {
+  const f = fixture();
+  try {
+    f.stderr.emit("error", new Error("read failed"));
+    expect(f.rpc.diagnostics).toContain("Child RPC stderr read failed: read failed");
+    expect(f.failures).toEqual([]);
+  } finally { f.close(); }
+});
+
 test("diagnostics remain bounded and preserve the opening and final causes", () => {
   const f = fixture();
   try {

@@ -53,6 +53,11 @@ describe("public RPC child host", () => {
     expect(capture.cwd).toBe(fs.realpathSync.native(dir));
   });
 
+  test("a startup settlement does not finish a task that has not been submitted", async () => {
+    const result = await run(task(tempDir(), { id: "startup-settles" }));
+    expect(result).toMatchObject({ outcome: "completed", output: "done", cleanup: { status: "confirmed" } });
+  });
+
   test("execution snapshots and completion reports never lend owner state", async () => {
     const execution = new RpcChildSupervisor().create(task(tempDir(), {
       prompt: "SCENARIO=activity-hang", executionTimeoutMs: 150,
@@ -240,13 +245,13 @@ describe("public RPC child host", () => {
     expect(result.output).toBe("partial");
   });
 
-  test("a malformed configured execution limit fails before task work, but an explicit argument overrides it", async () => {
+  test("a malformed configured execution limit fails before process launch, but an explicit argument overrides it", async () => {
     const dir = tempDir();
     process.env.PI_SUBAGENT_TIMEOUT_MS = "invalid";
     const rejected = await run(task(dir));
     expect(rejected).toMatchObject({ outcome: "failed", errorKind: "startup" });
     expect(rejected.errorMessage).toContain("PI_SUBAGENT_TIMEOUT_MS");
-    expect(fs.existsSync(path.join(fs.realpathSync.native(dir), ".fake-rpc-prompt"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, ".fake-rpc-capture.json"))).toBe(false);
     expect((await run(task(dir, { executionTimeoutMs: 1_000 }))).outcome).toBe("completed");
   });
 

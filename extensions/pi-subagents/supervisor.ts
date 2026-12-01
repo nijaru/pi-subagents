@@ -121,7 +121,10 @@ class RpcExecution implements ChildExecution {
           return;
         }
         break;
-      case "agent_settled": this.stop(event.aborted ? { kind: "cancelled" } : { kind: "settled" }); return;
+      case "agent_settled":
+        // Extensions may run work during startup; it is not our submitted task.
+        if (this.lifecycle.phase !== "starting") this.stop(event.aborted ? { kind: "cancelled" } : { kind: "settled" });
+        return;
     }
     const previous = this.observations.activityKey;
     if (!this.observations.accept(event)) return;
@@ -151,12 +154,11 @@ class RpcExecution implements ChildExecution {
     if (response.data?.disposition !== "queued") throw new Error("Child handled steering without queuing it.");
   }
 
-  private async initialize(watchdogSetup: Promise<void>): Promise<void> {
+  private async initialize(watchdogSetup: Promise<void>, budget: number | undefined): Promise<void> {
     await watchdogSetup;
     if (this.lifecycle.phase !== "starting") return;
     const config = await prepareChild(this.rpc!, this.task, this.readiness.promise, this.facts.startedAt + this.startupBudget);
     if (this.lifecycle.phase !== "starting") return;
-    const budget = this.task.executionTimeoutMs ?? processTimeoutMs();
     Object.assign(this.facts, config);
     // Startup protection ends at task submission. Without an opted-in execution
     // limit, neither its timer nor its now-inapplicable deadline may survive.
@@ -179,6 +181,7 @@ class RpcExecution implements ChildExecution {
     let watchdogSetup = Promise.resolve();
     try {
       if (this.lifecycle.phase !== "stopping") {
+        const budget = this.task.executionTimeoutMs ?? processTimeoutMs();
         const invocation = getRpcInvocation(this.task);
         this.facts.sessionFile = invocation.sessionFile;
         if (invocation.sessionFile) this.releaseSession = acquireSession(invocation.sessionFile, this.task.id);
@@ -200,7 +203,7 @@ class RpcExecution implements ChildExecution {
           if (this.lifecycle.phase === "stopping" || this.lifecycle.phase === "finished") watchdog?.stdin?.end();
           watchdog?.once("exit", () => this.fail(new Error("Child RPC watchdog exited unexpectedly.")));
         }).catch((error) => this.fail(new Error(`Child RPC watchdog failed: ${error instanceof Error ? error.message : error}`)));
-        void this.initialize(watchdogSetup).catch((error) => this.fail(error));
+        void this.initialize(watchdogSetup, budget).catch((error) => this.fail(error));
       }
       await this.ended.promise;
     } catch (error) { this.fail(error); }

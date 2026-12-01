@@ -56,6 +56,7 @@ export class ChildRpc {
     child.stdout!.on("error", (error) => { this.fail(error); drained.resolve(); });
     child.stderr!.on("data", (chunk: Buffer) => this.diagnostic(this.stderrDecoder.write(chunk)));
     child.stderr!.once("end", () => this.diagnostic(this.stderrDecoder.end()));
+    child.stderr!.on("error", (error) => this.diagnostic(`\nChild RPC stderr read failed: ${error.message}`));
     child.stdin!.on("error", (error) => this.fail(error));
   }
 
