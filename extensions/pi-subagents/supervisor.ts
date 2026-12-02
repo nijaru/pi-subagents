@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { boundedDiagnostic } from "./bounds.ts";
 import { childEnvironment } from "./env.ts";
 import { RUNNING_PROGRESS_TEXT, processTimeoutMs, startupTimeoutMs } from "./limits.ts";
-import { cleanupChild, spawnDeathWatchdog } from "./process-tree.ts";
+import { cleanupChild, spawnDeathWatchdog, waitForWatchdogReady, type DeathWatchdog } from "./process-tree.ts";
 import { emptyUsage } from "./types.ts";
 import { PROBE_CUSTOM_TYPE, PROBE_DEADLINE_ENV, PROBE_TOKEN_ENV, PROBE_TOOLS_ENV, type ProbeReport } from "./probe-protocol.ts";
 import { acquireSession, getRpcInvocation } from "./launch.ts";
@@ -42,7 +42,8 @@ class RpcExecution implements ChildExecution {
   private readonly startupBudget: number;
   private child?: ChildProcess;
   private rpc?: ChildRpc;
-  private watchdog?: ChildProcess;
+  private watchdog?: DeathWatchdog;
+  private readonly stopped = new AbortController();
   private releaseSession?: () => void;
   private timer?: ReturnType<typeof setTimeout>;
   private onUpdate?: (progress?: string) => void;
@@ -83,6 +84,7 @@ class RpcExecution implements ChildExecution {
     this.facts.interruption = this.observations.stop(interrupted);
     this.facts.taskFinishedAt = Date.now();
     this.lifecycle = { phase: "stopping", end };
+    this.stopped.abort();
     if (this.timer) clearTimeout(this.timer);
     this.rpc?.close();
     this.readiness.resolve(undefined);
@@ -92,9 +94,8 @@ class RpcExecution implements ChildExecution {
   }
 
   private fail(error: unknown): void {
-    if (this.lifecycle.phase === "starting" && Date.now() >= this.facts.startedAt + this.startupBudget) {
-      this.stop({ kind: "deadline", phase: "startup", budget: this.startupBudget, elapsed: Date.now() - this.facts.startedAt });
-    } else this.stop({ kind: "failure", startup: this.lifecycle.phase === "starting", message: boundedDiagnostic(error instanceof Error ? error.message : String(error)) ?? "Child RPC failed." });
+    if (this.lifecycle.phase === "starting" && !this.stillStarting()) return;
+    this.stop({ kind: "failure", startup: this.lifecycle.phase === "starting", message: boundedDiagnostic(error instanceof Error ? error.message : String(error)) ?? "Child RPC failed." });
   }
 
   private arm(phase: "startup" | "execution", startedAt: number, budget: number): void {
@@ -154,11 +155,18 @@ class RpcExecution implements ChildExecution {
     if (response.data?.disposition !== "queued") throw new Error("Child handled steering without queuing it.");
   }
 
-  private async initialize(watchdogSetup: Promise<void>, budget: number | undefined): Promise<void> {
-    await watchdogSetup;
-    if (this.lifecycle.phase !== "starting") return;
+  private stillStarting(): boolean {
+    if (this.lifecycle.phase !== "starting") return false;
+    const elapsed = Date.now() - this.facts.startedAt;
+    if (elapsed < this.startupBudget) return true;
+    this.stop({ kind: "deadline", phase: "startup", budget: this.startupBudget, elapsed });
+    return false;
+  }
+
+  private async initialize(budget: number | undefined): Promise<void> {
+    if (!this.stillStarting()) return;
     const config = await prepareChild(this.rpc!, this.task, this.readiness.promise, this.facts.startedAt + this.startupBudget);
-    if (this.lifecycle.phase !== "starting") return;
+    if (!this.stillStarting()) return;
     Object.assign(this.facts, config);
     // Startup protection ends at task submission. Without an opted-in execution
     // limit, neither its timer nor its now-inapplicable deadline may survive.
@@ -178,7 +186,6 @@ class RpcExecution implements ChildExecution {
   }
 
   private async execute(): Promise<void> {
-    let watchdogSetup = Promise.resolve();
     try {
       if (this.lifecycle.phase !== "stopping") {
         const budget = this.task.executionTimeoutMs ?? processTimeoutMs();
@@ -198,12 +205,20 @@ class RpcExecution implements ChildExecution {
         });
         this.arm("startup", this.facts.startedAt, this.startupBudget);
         this.publish(RUNNING_PROGRESS_TEXT);
-        watchdogSetup = this.runtime.watchdog(child, invocation.command).then((watchdog) => {
-          this.watchdog = watchdog;
-          if (this.lifecycle.phase === "stopping" || this.lifecycle.phase === "finished") watchdog?.stdin?.end();
-          watchdog?.once("exit", () => this.fail(new Error("Child RPC watchdog exited unexpectedly.")));
-        }).catch((error) => this.fail(new Error(`Child RPC watchdog failed: ${error instanceof Error ? error.message : error}`)));
-        void this.initialize(watchdogSetup, budget).catch((error) => this.fail(error));
+        if (invocation.protectOnParentDeath) {
+          const guard = this.runtime.watchdog(child, invocation.command);
+          if (guard) {
+            this.watchdog = { process: guard, ready: false };
+            guard.on("error", (error) => this.fail(new Error(`Child RPC watchdog failed: ${error.message}`)));
+            guard.once("exit", (code, signal) => this.fail(new Error(`Child RPC watchdog exited (code=${code} signal=${signal}).`)));
+            guard.stderr!.on("error", (error) => this.rpc?.diagnostic(`\nWatchdog stderr read failed: ${error.message}`));
+            guard.stderr!.setEncoding("utf8").on("data", (text: string) => this.rpc?.diagnostic(text));
+            await waitForWatchdogReady(guard, this.stopped.signal);
+            this.watchdog.ready = true;
+            guard.stderr!.destroy(); // Only the heartbeat is needed once startup succeeds.
+          }
+        }
+        await this.initialize(budget);
       }
       await this.ended.promise;
     } catch (error) { this.fail(error); }
@@ -220,7 +235,6 @@ class RpcExecution implements ChildExecution {
           cleanupError = cleanup.error ?? (cleanup.leaderExited ? undefined : "Child process exit could not be confirmed after cleanup.");
         } catch (error) { cleanupError = `Child process cleanup failed: ${error instanceof Error ? error.message : error}`; }
       }
-      await watchdogSetup;
       if (!cleanupError) {
         try { this.releaseSession?.(); } catch (error) { cleanupError = `Session ownership release failed: ${error instanceof Error ? error.message : error}`; }
       }

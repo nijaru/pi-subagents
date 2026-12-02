@@ -20,15 +20,16 @@ Stay on `0.0.x`: bump only the patch component when preparing an authorized rele
 
 - `extensions/pi-subagents/index.ts`: registration, parent session lifecycle, command dispatch, completion notices, rendering.
 - `execution.ts`: immutable launch specifications, execution-owner interface, lifecycle snapshots, terminal reports, and cleanup disposition.
-- `children.ts`: handles, admission, explicit joins/collection, usage accounting, retention, shutdown fencing. Retains an execution reference while active and a detached report afterward; never lends runtime records.
+- `children.ts`: handles, admission, joins, report collection, retention, and shutdown fencing.
 - `delivery.ts`: non-consuming handle notices at active boundaries or in an idle live session. Claim each child's wake intent once; dropped notices never consume reports.
 - `supervisor.ts`: one execution owns its lifecycle, process/RPC, watchdog, session lease, deadlines, and steering readiness. Its completion resolves after cleanup disposition; no session registry here.
-- `startup.ts`: model/effort selection, exact tool probe, and configuration verification under one startup deadline.
+- `startup.ts`: model/effort validation, plus tool readiness only for configured children.
+- `launch-profile.ts`: built-in-only vs configured launch and crash-guard selection.
 - `observations.ts`: pure bounded event reduction for visible reports, usage, and content-free activity; no resource ownership or retained assistant message payloads.
 - `rpc.ts`: bounded JSONL framing, pending requests and queued write bytes, correlated typed responses, acceptance uncertainty, event delivery, and stderr retention over an already-owned process.
 - `launch.ts`: CLI arguments, canonical session paths, workspace checks, and exclusive cooperative session leases.
 - `probe-extension.ts`, `probe-protocol.ts`: loaded only in children. A private readiness command appends one typed custom session entry within the shared startup deadline, and a tool-call guard blocks direct/nested calls outside the requested allowlist. Public extension API only; no tools.
-- `process-tree.ts`: orderly shutdown, escalation, the independent cleanup deadline, descendant sweep, and parent-death watchdog.
+- `process-tree.ts`: orderly shutdown, bounded cleanup, and the POSIX crash guard for protected children.
 - `env.ts`: ordinary environment inheritance with parent session identity removed and child identity set.
 - `params.ts`: command/tool policy, tool selection, resume/persist validation, and cwd resolution.
 - `response.ts`: one budgeted view for model text, structured results, and renderer details.
@@ -42,7 +43,7 @@ Children are leaves. Do not add a second scheduler, profile/workflow framework, 
 
 Tool calls may execute in parallel. Reserve admission before starting an execution or invoking callbacks, and through confirmed cleanup, not merely assistant output or leader exit. Cleanup uncertainty keeps its slot and lease reserved even after report collection; it must not erase the primary task outcome. Multi-child waits use one deadline, wake on any selected completion, and acknowledge only returned terminal reports; detach listeners on completion, expiry, or cancellation. Only explicit `run`/`wait`/`stop` retrieval acknowledges reports; notices and `status` never do. Session shutdown fences notifications before aborting and joining children.
 
-Default tools are known coding/research tools active in the parent; explicit tools may select active or callable parent tools (`ctx.tools`). The parent rejects ineligible names, excludes all unselected tools from nested reachability, then the child probe must report the exact requested active set and block calls outside it. Text, structured results, and renderer details derive from one bounded view. Omitted launch metadata is absent, never a fabricated empty value; session paths fit whole or are omitted. Tool allowlists and subprocesses are not sandboxes. Concurrent writers need separate worktrees; admission counts slots and does not arbitrate write ownership.
+Default to active built-in read tools, no ambient extensions or MCP, and no saved conversation. Use the exact tool probe and nested-tool restrictions only for configured children. Do not bypass child restrictions. Keep usage on the child report and TUI rows compact. Tool allowlists are not sandboxes; concurrent writers need separate worktrees.
 
 Hold persisted-session leases through cleanup, including for newly created sessions. Never reclaim an orphaned lease by time or PID alone; ordinary Pi processes do not honor these cooperative leases. Reject the active parent session as a resume target.
 

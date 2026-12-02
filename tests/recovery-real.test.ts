@@ -142,7 +142,7 @@ test("timeout can leave an applied mutation without a saved tool result; resume 
   const ready = Promise.withResolvers<ExecutionControl>();
   const toolStarted = Promise.withResolvers<void>();
   const pending = run({
-    task: { id: "uncertain-effect", prompt: "Perform the controlled operation.", cwd: f.dir, tools: ["controlled"], model: "fixture/model", executionTimeoutMs: 3_000 },
+    task: { id: "uncertain-effect", prompt: "Perform the controlled operation.", cwd: f.dir, tools: ["controlled"], model: "fixture/model", persist: true, executionTimeoutMs: 3_000 },
     signal: new AbortController().signal,
     onReady: ready.resolve,
     onUpdate: (data) => { if (data.currentTool === "controlled") toolStarted.resolve(); },

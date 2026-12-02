@@ -2,7 +2,7 @@
 
 Task-first delegation for Pi. A parent session starts a fresh Pi child over the public RPC protocol, optionally joins it, and keeps working while it runs.
 
-The child is a real `pi --mode rpc` process with its own session, tools, model, extensions, and working directory. The extension does not load Pi's SDK internals or ship a second runtime.
+Children run as real `pi --mode rpc` processes. By default they start without ambient extensions, MCP, or a saved conversation. A review can use built-in read tools without loading the parent's tool stack.
 
 ## Install
 
@@ -14,7 +14,7 @@ Requires Pi 1.3.0+ from a Node/npm installation (with the `pi` CLI) and Node.js 
 
 ## Tool
 
-One tool, `subagent`, with six commands:
+Use `subagent` to start, inspect, or collect a task:
 
 | Command | Purpose |
 | --- | --- |
@@ -23,7 +23,6 @@ One tool, `subagent`, with six commands:
 | `wait` | Join one or more children. Wakes when any selected child finishes. |
 | `status` | Inspect one child or list retained children. Does not consume results. |
 | `stop` | Cancel a child and join its cleanup. |
-| `steer` | Queue a steering message into a running child. Delivered after its current assistant turn and tool calls. |
 
 Every child gets a short session-scoped handle (`sa-<n>`). `wait`, `status`, `stop`, and `steer` accept the handle or the full UUID. Optional `label` on `run`/`spawn` gives the task a name in reports and the UI: at most 80 characters, nonblank, on one line. Labels may repeat; they are not control identities.
 
@@ -33,7 +32,6 @@ Every child gets a short session-scoped handle (`sa-<n>`). `wait`, `status`, `st
 
 ```json
 {"command":"spawn","prompt":"Implement the parser regression test. Own only tests/parser.test.ts and run it.","tools":["read","edit","bash"],"persist":true}
-{"command":"steer","id":"sa-4821","message":"Also check the empty-input case."}
 {"command":"wait","ids":["sa-4821"]}
 ```
 
@@ -47,9 +45,9 @@ Task prompts are wrapped in a `Task:` envelope and steering messages in a `Steer
 
 By default, an unread completion requests a continuation once: at the next successful active boundary, or by starting a turn if the TUI or RPC parent is idle. Completions that arrive together share a notice. Use `wake: false` on `spawn` or `run` for manual collection. Print mode does not stay alive waiting for children.
 
-Notices contain handles, not reports, and never consume them. Use `wait` to retrieve reports after a notice. A completed `run`, `wait`, or `stop` marks its returned terminal reports collected locally; `status` does not. Collected reports become eligible for clearing or eviction. Collection does not confirm that a later tool-result transformation preserved the report, that it reached model context, or that the model read it. Unread results remain discoverable in the inbox even if a continuation was aborted or its notice was dropped.
+Notices list handles, not reports. Use `wait` to collect reports. `run`, `wait`, and `stop` collect terminal reports they return; `status` does not. Collected reports can be cleared or evicted. If a notice is dropped, `status` and `/subagents` can still find the result.
 
-`/subagents disarm [id]` revokes one or all pending wakes without stopping children. A parent abort or an error that ends the run also disarms pending wakes. Errors Pi retries successfully leave them armed. Pi does not report Escape pressed *after* the session is already idle; use the command to revoke a wake in that case. Disarming does not recall a turn that has already started. A result collected with `wait`, `run`, or `stop` does not trigger a wake, and the next top-level non-subagent tool result can still advertise any unread handles.
+`/subagents disarm [id]` revokes pending wakes without stopping children. An abort or final failure disarms wakes; a successful retry preserves them. Pi does not report Escape pressed after the session is already idle, so use `disarm` in that case. It cannot recall a turn that already started.
 
 `/subagents` lists retained children and unread results. `/subagents clear` drops completed, read handles.
 
@@ -77,12 +75,12 @@ At startup/execution expiry the child is stopped and its result retains bounded 
 ## Child execution
 
 - **Public RPC boundary.** The child is spawned as `pi --mode rpc`; the parent speaks only the documented JSONL protocol. No `jiti`, no SDK bootstrap, and no private Pi module imports.
-- **Exact startup checks.** After session restoration and extension startup, the parent explicitly sets the requested model, then effort, through RPC. Unsupported explicit effort fails before model work. A private readiness command and typed custom session entry verify the active tool set; a final `get_state` verifies the effective model and explicit effort before the task is submitted. The child probe also blocks calls outside the allowlist. Tool registration shares the caller's startup deadline, with no separate ten-second cap. Missing tools exhaust startup without submitting the task.
+- **Startup.** One deadline covers any crash guard, RPC setup, model selection, and tool readiness. The parent rejects known unsupported explicit effort before spawning and verifies the effective model and effort in the child. Only configured children need the tool probe; the probe checks exact tools and blocks unselected nested tool calls.
 - **Task preflight.** Pi can compact saved history and run extension hooks before acknowledging a task prompt. This work uses the optional execution deadline, not a separate 30-second control-acknowledgment cutoff.
-- **Full Pi configuration.** The child loads its own settings, extensions, skills, MCP servers, and project instructions. A fresh conversation does not mean an empty system prompt.
-- **Isolation.** Each child runs in its own detached process group. A detached watchdog terminates the group if the parent dies without running shutdown hooks. Normal completion closes child stdin and waits for orderly Pi shutdown before ending the watchdog and sweeping descendants; cancellation and timeouts stop the tree promptly. The concurrency slot is held through confirmed cleanup; an unconfirmed cleanup keeps it reserved.
-- **Steering.** Steering messages use the RPC `steer` command and are delivered after the current assistant turn's tool calls. A call made during startup joins the same readiness outcome; it does not introduce another timeout. Cancelling the call stops waiting, not the child. Once sent, an instruction cannot be recalled through this tool. A cancelled or lost acknowledgment has unknown acceptance: the instruction may already have taken effect, so do not resend automatically. Queue acceptance does not mean delivery: a deadline can stop the child first, and undelivered steering is not restored by resuming a saved conversation.
-- **Persistence.** New children save their session by default; `persist: false` disables retention. The session is stored under the agent directory (`~/.pi/agent/subagents/sessions/<id>.jsonl` by default) and returns `sessionFile`. `resume: "sa-4821"` continues a stopped child's saved conversation with a new handle and defaults to its original `cwd`. `resume: "<path>"` supports recovery after handles are cleared or the parent restarts. Explicit paths require the session's original `cwd`; a mismatched workspace or the active parent session is rejected before launch. Relative resume paths resolve against the parent cwd. The path appears in the model-facing `run`/`spawn`/`wait`/`status` text as well as details, including on failure. After the child stops, continue with a focused prompt. Resume follows normal launch rules for tools, model, effort, and trust; it does not inherit those options from the old handle. `persist` and `resume` cannot be supplied together. Inspect saved history and any external tool effects before resuming failed mutating work; a saved conversation does not roll those effects back. A tool can apply a mutation and be interrupted before its result is saved. Pi may supply a synthetic missing-result error on resume to satisfy provider message ordering; this does not establish whether the operation happened. Saved Pi conversations may contain sensitive prompts and tool results and are not full token traces; failed startup can return a path before any session file exists.
+- **Tool setup.** Built-in read-only and reasoning-only tasks skip extension and MCP discovery. Mutation or custom tools, `fullConfig: true`, and `trustProject: true` load the ordinary configuration so write-policy hooks still run. Model settings and applicable instruction files remain available on the lean path.
+- **Cleanup.** POSIX children run in detached process groups. Built-in Bash/Edit/Write, a saved or resumed session, or full configuration require a crash guard before task submission. Ordinary read-only or reasoning-only runs skip that helper. The parent still stops and cleans up every managed child on ordinary cancellation, shutdown, or deadline expiry. Unconfirmed cleanup keeps its admission slot.
+- **Advanced: steering.** `steer` queues an instruction after the current assistant turn and tool calls. An interrupted acknowledgment does not mean the instruction was rejected; do not resend blindly.
+- **Advanced: recovery.** Opt in with `persist: true` if a saved conversation will help recovery. Saved sessions under `~/.pi/agent/subagents/sessions/` can include sensitive data. `resume` accepts a stopped child handle or a saved session path in its original workspace. It does not inherit the old model, tools, or trust options. A saved conversation is not rollback: reconcile mutations before resuming.
 - **Trust.** RPC mode cannot show Pi's project-trust prompt. Project-local resources are skipped unless a saved decision applies or the call sets `trustProject: true`, which passes `--approve` to the child. Parent permission state is not inherited.
 
 Children inherit the parent process environment, including credentials and tool configuration. Parent session-identity variables are removed and child identity is set explicitly. This is ordinary subprocess inheritance, not credential filtering.
@@ -99,9 +97,9 @@ Terminal reports expose `cleanup.status`: `confirmed` or `unconfirmed`. Unconfir
 
 ## Tools and context
 
-Defaults are the parent's active tools among `read`, `grep`, `find`, `ls`, `web_search`, `web_fetch`, `web_research`, `resolve-library-id`, and `query-docs`. Mutation tools (`bash`, `edit`, `write`) must be requested explicitly. `tools: []` is reasoning-only.
+Defaults are the parent's active built-in `read`, `grep`, `find`, and `ls` tools. Request Bash/Edit/Write or custom tools explicitly; `tools: []` makes a reasoning-only child.
 
-Explicit tools must be active or callable in the parent and are passed to the child as an exact allowlist. All unselected tools are also passed through `--exclude-tools`, so nested/codemode calls cannot reach them. The child probe must report the same active set before the task starts and blocks tool calls outside the allowlist, including nested `executeTool()` calls. Children are leaves: the `subagent` tool cannot be passed to a child, and nested calls are rejected.
+Explicit tools must be active or callable in the parent. Lean children use the CLI built-in tool selection and have no extension dispatcher. Configured children also deny and verify unselected tools, including nested calls. Neither path is a sandbox. Children cannot delegate again.
 
 `model` is an exact `provider/model-id`; otherwise the parent's model is inherited. `thinking` selects a reasoning effort supported by that model. An explicit unsupported level fails before prompting. A different model uses its own Pi defaults when `thinking` is omitted.
 
@@ -126,13 +124,12 @@ Child reports remain bounded in memory; they are not spilled to disk. Text, stru
 
 Child usage includes assistant calls, completed compaction summaries, and usage reported by child tools. Interrupted calls retain the latest reported cumulative usage; updates are not added repeatedly. Providers that report usage only at finalization can leave interrupted usage unknown.
 
-After cleanup, child usage goes to the next parent tool result if one arrives first, including failed results. Otherwise, pi-subagents records it as a `subagent-usage` entry when the parent settles, a child finishes while the parent is idle, or the parent shuts down. This includes observed usage from children cancelled during graceful shutdown. Repeated `status`, `wait`, or `stop` calls do not charge it again.
+Usage is available in each child report. It is not carried into the parent's tool-result usage or session ledger.
 
-Pi 1.5.2 has no extension API for standalone entries that count toward native usage totals. Only tool-result usage appears in those totals; `subagent-usage` entries are saved in the parent session and do not reach the model. A parent started with `--no-session` does not save them to disk.
 
 ## Parent shutdown
 
-All children stop on quit, reload, or session replacement. Background work requires a live parent process. On POSIX, the parent-death watchdog enforces cleanup even after `SIGKILL`; Windows cancellation is force-only and has no equivalent job-object guarantee.
+Children stop on orderly quit, reload, or session replacement. POSIX crash guards also stop protected process groups on hard parent death. Lean in-memory read-only runs do not have that extra guarantee, and Windows only has best-effort process-tree shutdown.
 
 ## Development
 
@@ -171,6 +168,8 @@ RPC preserves the normal Pi CLI runtime while supporting steering and session co
 
 ### Unreleased
 
+- Read-only children with built-in tools now skip ambient extensions and MCP. Mutation and custom tools still load configured hooks. Use `fullConfig: true` for a review that needs configured extensions. Child conversations are now in memory by default; set `persist: true` to save one.
+- Child usage remains in reports; it is no longer copied into the parent ledger. Unread handles are available via `status` and `/subagents`, not unrelated tool results.
 - Background child completions can now resume an idle live parent by default. Set `wake: false` to preserve manual collection without an automatic continuation.
 
 ### 0.0.22

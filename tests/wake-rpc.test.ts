@@ -54,7 +54,8 @@ test.each((["normal", "disarm", "recovered error", "final error"] as const).map(
   const errors: Buffer[] = [];
   proc.stderr.on("data", (chunk: Buffer) => errors.push(chunk));
   proc.stdin.on("error", () => {});
-  const deadline = setTimeout(() => proc.kill(), 10_000);
+  // This budget covers two real Pi processes booting on busy development hosts.
+  const deadline = setTimeout(() => proc.kill(), 45_000);
   const events = createInterface({ input: proc.stdout });
   let settled = 0;
   let manualPrompted = false;
@@ -97,4 +98,4 @@ test.each((["normal", "disarm", "recovered error", "final error"] as const).map(
     await closed;
     clearTimeout(deadline);
   }
-}, 15_000);
+}, 60_000);

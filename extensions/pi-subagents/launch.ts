@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir } from "@earendil-works/pi-coding-agent";
 import type { ChildTask } from "./execution.ts";
+import { childProfile } from "./launch-profile.ts";
 
 export function findOnPath(name: string): string | undefined {
   for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -52,6 +53,7 @@ function sessionCwd(file: string): string | undefined {
 export interface RpcInvocation {
   command: string;
   args: string[];
+  protectOnParentDeath: boolean;
   sessionFile?: string;
 }
 
@@ -61,7 +63,9 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
     : path.join(getPackageDir(), "dist", "cli.js");
   if (!fs.existsSync(cli)) throw new Error("Child RPC host requires an installed Pi CLI (dist/cli.js).");
   const args = [cli, "--mode", "rpc"];
-  args.push("--extension", fileURLToPath(new URL("./probe-extension.ts", import.meta.url)));
+  const { configured, protectOnParentDeath } = childProfile(task);
+  if (configured) args.push("--extension", fileURLToPath(new URL("./probe-extension.ts", import.meta.url)));
+  else args.push("--no-extensions", "--no-mcp");
   let sessionFile: string | undefined;
   if (task.resume !== undefined) {
     if (!fs.existsSync(task.resume)) throw new Error(`Child session to resume does not exist: ${task.resume}`);
@@ -71,7 +75,7 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
     if (fs.realpathSync.native(savedCwd) !== fs.realpathSync.native(task.cwd)) {
       throw new Error(`Session workspace ${savedCwd} does not match requested cwd ${task.cwd}; resume in its original directory or start a new session.`);
     }
-  } else if (task.persist !== false) {
+  } else if (task.persist === true) {
     const root = process.env.PI_SUBAGENT_SESSION_DIR
       ? path.resolve(process.env.PI_SUBAGENT_SESSION_DIR)
       : path.join(getAgentDir(), "subagents", "sessions");
@@ -83,11 +87,11 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
   args.push("--name", task.id);
   if (task.tools.length) args.push("--tools", task.tools.join(","));
   else args.push("--no-tools");
-  if (task.excludeTools?.length) args.push("--exclude-tools", task.excludeTools.join(","));
+  if (configured && task.excludeTools?.length) args.push("--exclude-tools", task.excludeTools.join(","));
   if (task.model) args.push("--model", task.model);
   if (task.thinking) args.push("--thinking", task.thinking);
   if (task.trustProject) args.push("--approve");
-  return { command: nodeRuntime(), args, sessionFile };
+  return { command: nodeRuntime(), args, protectOnParentDeath, sessionFile };
 }
 
 /**

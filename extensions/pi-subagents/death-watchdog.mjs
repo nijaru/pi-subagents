@@ -19,5 +19,7 @@ const stop = async () => {
 process.stdin.once("end", stop);
 process.stdin.once("error", stop);
 process.stdin.resume();
-// A task must not be sent until the parent sees this complete readiness record.
+// The parent may cancel the handshake or die before reading readiness. A broken
+// stdout must not terminate the guard while stdin EOF is cleaning the group.
+process.stdout.on("error", () => {});
 process.stdout.end("ready\n");

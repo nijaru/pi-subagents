@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { Type, type Static } from "typebox";
 import { MAX_PROCESS_TIMEOUT_MS, MAX_RETAINED_RUNS, MAX_STARTUP_TIMEOUT_MS, MAX_TASK_BYTES, MAX_WAIT_MS } from "./limits.ts";
 import { THINKING_LEVELS } from "./types.ts";
+import { BUILTIN_READ_TOOLS } from "./launch-profile.ts";
 
 // Keep the provider schema structural: strict-tool subsets differ in their
 // support for length, uniqueness, pattern, and numeric constraints. Application
@@ -14,11 +15,11 @@ export const SubagentParamsSchema = Type.Object({
   prompt: Type.Optional(Type.String({ description: "run/spawn: self-contained task with evidence, scope, constraints, expected output and checks; at most 100 KiB UTF-8." })),
   label: Type.Optional(Type.String({ description: "run/spawn: optional short task label, at most 80 characters on one line. Display only; use the returned handle for control." })),
   tools: Type.Optional(Type.Array(Type.String(), {
-    description: "run/spawn: exact allowlist, at most 64 unique active/callable parent tool names. Defaults to read/search/web; request bash/edit/write explicitly. [] is reasoning-only. Children cannot delegate.",
+    description: "run/spawn: exact allowlist, at most 64 unique active/callable parent tool names. Defaults to active built-in read/search tools; request bash/edit/write or custom tools explicitly. [] is reasoning-only. Children cannot delegate.",
   })),
   model: Type.Optional(Type.String({ description: "run/spawn: exact provider/model-id; omitted inherits the parent's model. At most 512 characters." })),
   thinking: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string",
-    description: "run/spawn: reasoning effort. Omitted inherits parent effort for the same model; another model uses its own defaults. Unsupported explicit effort fails before prompting.",
+    description: "run/spawn: reasoning effort. Omitted inherits parent effort for the same model; another model uses its own defaults. Use the model default unless a specific level is needed.",
   })),
   cwd: Type.Optional(Type.String({ description: "run/spawn: child working directory, relative to the parent cwd; at most 4096 characters. Concurrent writers need separate worktrees." })),
   id: Type.Optional(Type.String({ description: "status/stop/steer: child handle (sa-N) or full UUID, at most 128 characters. Omit for status to list retained children." })),
@@ -31,8 +32,9 @@ export const SubagentParamsSchema = Type.Object({
   startupTimeoutMs: Type.Optional(Type.Integer({ description: "run/spawn: process/configuration/tool readiness budget, 1–300000 milliseconds; defaults to PI_SUBAGENT_STARTUP_TIMEOUT_MS (30000)." })),
   joinTimeoutMs: Type.Optional(Type.Integer({ description: "run: foreground join budget, 1–600000 milliseconds; defaults to PI_SUBAGENT_FOREGROUND_MS (60000). Expiry returns a running handle, not a task failure." })),
   wake: Type.Optional(Type.Boolean({ description: "run/spawn: continue the parent once when an uncollected child finishes; defaults to true. Set false for work you will collect manually." })),
-  persist: Type.Optional(Type.Boolean({ description: "run/spawn: save the conversation for recovery; default true. May contain sensitive prompts/tool results. false disables retention. Mutually exclusive with resume." })),
+  persist: Type.Optional(Type.Boolean({ description: "run/spawn: opt in to saving the conversation for recovery. Default: false. May contain sensitive prompts or results. Mutually exclusive with resume." })),
   resume: Type.Optional(Type.String({ description: "run/spawn: stopped child's handle or saved session path, at most 4096 characters. Creates a new handle; old report stays readable. Handle resume defaults to original cwd. Tools/model/effort/trust use normal launch rules. Mutually exclusive with persist." })),
+  fullConfig: Type.Optional(Type.Boolean({ description: "run/spawn: opt in to normal Pi extensions and MCP for read-only or reasoning-only work. Implied by mutation/custom tools or trustProject." })),
   trustProject: Type.Optional(Type.Boolean({ description: "run/spawn: one-shot --approve so child project resources can load without an RPC trust prompt; default false. Parent trust is not inherited." })),
 }, { additionalProperties: false });
 
@@ -47,12 +49,7 @@ export type SubagentCommand = SubagentParams & (
   | { command: "status" }
 );
 
-// Least privilege: a delegated task can read, search, and browse by default.
-// Mutation tools (bash/edit/write) must be requested explicitly.
-const DEFAULT_TOOLS = [
-  "read", "grep", "find", "ls",
-  "web_search", "web_fetch", "web_research", "resolve-library-id", "query-docs",
-];
+// A default launch never needs ambient extensions or MCP registration.
 
 // Pi's nested-call allowlist keeps MCP resource tools reachable unless they are
 // explicitly excluded. Keep this list aligned with Pi's built-in MCP extension.
@@ -82,7 +79,7 @@ export function excludedChildTools(selected: readonly string[], available: reado
 }
 
 export function selectTools(requested: string[] | undefined, active: string[], callable: readonly string[]): string[] {
-  const tools = requested ?? DEFAULT_TOOLS.filter((name) => active.includes(name));
+  const tools = requested ?? BUILTIN_READ_TOOLS.filter((name) => active.includes(name));
   if (requested === undefined && tools.length === 0) throw new Error("No default child tools are active. Specify tools: [] for a reasoning-only task.");
   if (tools.some((name) => name === "subagent")) throw new Error("Children are leaves: the subagent tool cannot be delegated.");
   const eligible = new Set([...active, ...callable]);
@@ -132,10 +129,10 @@ export function validateCommand(params: SubagentParams): asserts params is Subag
     if (params.id !== undefined || params.ids !== undefined || params.timeoutMs !== undefined || params.message !== undefined) throw new Error(`${params.command} accepts only child creation options${params.command === "run" ? " and joinTimeoutMs" : ""}; use ids/timeoutMs for wait, or id/message for steer.`);
     if (params.persist !== undefined && params.resume !== undefined) throw new Error("persist and resume are mutually exclusive.");
     if (params.command === "spawn" && params.joinTimeoutMs !== undefined) throw new Error("spawn does not join; joinTimeoutMs is only accepted by run.");
-    if (params.model !== undefined && !params.model.trim()) throw new Error("Model must not be blank.");
+    if (params.model !== undefined && !/^[^/\s]+\/\S+$/.test(params.model.trim())) throw new Error("Child model must use provider/model-id.");
     if (params.cwd !== undefined && !params.cwd.trim()) throw new Error("Working directory must not be blank.");
   } else {
-    if (params.prompt !== undefined || params.label !== undefined || params.tools !== undefined || params.model !== undefined || params.thinking !== undefined || params.cwd !== undefined || params.executionTimeoutMs !== undefined || params.startupTimeoutMs !== undefined || params.joinTimeoutMs !== undefined || params.persist !== undefined || params.resume !== undefined || params.trustProject !== undefined || params.wake !== undefined) throw new Error(`${params.command} does not accept child creation or join options.`);
+    if (params.prompt !== undefined || params.label !== undefined || params.tools !== undefined || params.model !== undefined || params.thinking !== undefined || params.cwd !== undefined || params.executionTimeoutMs !== undefined || params.startupTimeoutMs !== undefined || params.joinTimeoutMs !== undefined || params.persist !== undefined || params.resume !== undefined || params.trustProject !== undefined || params.fullConfig !== undefined || params.wake !== undefined) throw new Error(`${params.command} does not accept child creation or join options.`);
     if (params.command === "wait") {
       if (params.id !== undefined || !params.ids?.length) throw new Error('wait requires ids: ["<child-id>", ...], not id.');
       if (params.message !== undefined) throw new Error("message is only accepted by steer.");

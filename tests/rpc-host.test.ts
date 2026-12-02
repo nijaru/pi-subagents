@@ -5,6 +5,7 @@ import { cleanupChild, spawnDeathWatchdog } from "../extensions/pi-subagents/pro
 import * as os from "node:os";
 import * as path from "node:path";
 import { getRpcInvocation } from "../extensions/pi-subagents/launch.ts";
+import { MAX_STDERR_BYTES } from "../extensions/pi-subagents/limits.ts";
 import { runChild, type ExecutionUpdate, type ExecutionControl } from "./fixtures/run-child.ts";
 import type { ChildTask } from "../extensions/pi-subagents/execution.ts";
 import { RpcChildSupervisor } from "../extensions/pi-subagents/supervisor.ts";
@@ -186,13 +187,14 @@ describe("public RPC child host", () => {
     });
   });
 
-  test("saves sessions by default and exposes the effective phase deadline", async () => {
+  test("uses an in-memory session by default and exposes the effective phase deadline", async () => {
     const sessionDir = path.join(tempDir(), "sessions");
     process.env.PI_SUBAGENT_SESSION_DIR = sessionDir;
     const updates: ExecutionUpdate[] = [];
     const result = await run(task(tempDir(), { persist: undefined, executionTimeoutMs: 1_000, startupTimeoutMs: 2_000 }), undefined,
       (data: ExecutionUpdate) => updates.push(data));
-    expect(result.sessionFile).toBe(path.join(fs.realpathSync.native(path.dirname(sessionDir)), "sessions", "run-1.jsonl"));
+    expect(result.sessionFile).toBeUndefined();
+    expect(fs.existsSync(sessionDir)).toBe(false);
     const starting = updates.find(data => data.deadline?.phase === "startup")!;
     const running = updates.find(data => data.phase === "running")!;
     expect(starting.deadline!.expiresAt - starting.deadline!.startedAt).toBe(2_000);
@@ -363,6 +365,78 @@ test("aborts during startup without mislabeling it as a timeout", async () => {
   expect(result.timeoutPhase).toBeUndefined();
 });
 
+test.skipIf(process.platform === "win32")("an unprotected invocation skips only the sidecar", async () => {
+  const dir = tempDir();
+  const spec = task(dir, { prompt: "SCENARIO=descendant" });
+  expect(getRpcInvocation(spec).protectOnParentDeath).toBe(false);
+  const result = await runChild({ task: spec }, {
+    spawn, watchdog() { throw new Error("Unexpected hard-death guard"); }, cleanup: cleanupChild,
+  });
+  expect(result).toMatchObject({ outcome: "completed", cleanup: { status: "confirmed" } });
+  const pid = Number(fs.readFileSync(path.join(dir, "descendant.pid"), "utf8"));
+  expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+});
+
+test.skipIf(process.platform === "win32")("guard readiness can take over five seconds within the startup budget", async () => {
+  const dir = tempDir();
+  const startedAt = Date.now();
+  const result = await runChild({ task: task(dir, { tools: ["write"], startupTimeoutMs: 12_000 }) }, {
+    spawn, cleanup: cleanupChild,
+    watchdog(child, command) {
+      const sidecar = path.resolve(import.meta.dir, "../extensions/pi-subagents/death-watchdog.mjs");
+      return spawn(command, ["--import", "data:text/javascript,await new Promise(r=>setTimeout(r,5100))", sidecar, String(child.pid)], { detached: true });
+    },
+  });
+  expect(result).toMatchObject({ outcome: "completed", cleanup: { status: "confirmed" } });
+  expect(result.taskFinishedAt! - startedAt).toBeGreaterThan(5_000);
+}, 15_000);
+
+test.skipIf(process.platform === "win32").each(["cancel", "expire"])("%s during guard startup reaps both processes without prompting", async mode => {
+  const dir = tempDir();
+  process.env.PI_SUBAGENT_SESSION_DIR = dir;
+  const controller = new AbortController();
+  let childPid: number | undefined;
+  let guardPid: number | undefined;
+  try {
+    const result = await runChild({ task: task(dir, { tools: ["bash"], persist: true,
+      startupTimeoutMs: mode === "expire" ? 500 : 10_000 }), signal: controller.signal }, {
+      spawn, cleanup: cleanupChild,
+      watchdog(child, command) {
+        childPid = child.pid;
+        const guard = spawn(command, ["-e", "process.stderr.write('initializing'); setInterval(() => {}, 1000)"], { detached: true });
+        guardPid = guard.pid;
+        if (mode === "cancel") guard.stderr.once("data", () => controller.abort());
+        return guard;
+      },
+    });
+    expect(result).toMatchObject({ outcome: mode === "cancel" ? "cancelled" : "timed_out", cleanup: { status: "confirmed" } });
+    expect(result.timeoutPhase).toBe(mode === "expire" ? "startup" : undefined);
+    if (mode === "cancel") expect(result.stderr).toContain("initializing");
+    expect(fs.existsSync(path.join(dir, ".fake-rpc-prompt"))).toBe(false);
+    expect(result.sessionFile).toBeDefined();
+    expect(fs.existsSync(`${result.sessionFile}.subagent-lock`)).toBe(false);
+    for (const pid of [guardPid!, childPid!]) expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  } finally {
+    for (const pid of [guardPid, childPid]) if (pid) { try { process.kill(-pid, "SIGKILL"); } catch { /* Already gone. */ } }
+  }
+});
+
+test.skipIf(process.platform === "win32")("failed guard startup keeps bounded stderr before any task prompt", async () => {
+  const dir = tempDir();
+  const result = await runChild({ task: task(dir, { tools: ["edit"] }) }, {
+    spawn, cleanup: cleanupChild,
+    watchdog(_child, command) {
+      return spawn(command, ["-e", `process.stderr.write('boot:' + 'x'.repeat(${MAX_STDERR_BYTES * 3}) + ':fatal', () => process.exit(73))`], { detached: true });
+    },
+  });
+  expect(result).toMatchObject({ outcome: "failed", errorKind: "startup", cleanup: { status: "confirmed" } });
+  expect(result.errorMessage).toContain("watchdog");
+  expect(result.stderr).toContain("boot:");
+  expect(result.stderr).toContain(":fatal");
+  expect(Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(MAX_STDERR_BYTES);
+  expect(fs.existsSync(path.join(dir, ".fake-rpc-prompt"))).toBe(false);
+});
+
 test("resume and trustProject are passed to the child invocation", () => {
   const dir = tempDir();
   const session = path.join(dir, "existing.jsonl");
@@ -402,6 +476,7 @@ test("non-fatal child extension errors are retained as diagnostics", async () =>
 
 test("passes explicit nested-tool exclusions to the child CLI", () => {
   const invocation = getRpcInvocation(task(process.cwd(), {
+    fullConfig: true,
     excludeTools: ["mcp__*", "list_mcp_resources", "read_mcp_resource"],
   }));
   const index = invocation.args.indexOf("--exclude-tools");
@@ -411,7 +486,7 @@ test("passes explicit nested-tool exclusions to the child CLI", () => {
 
 test("fails before prompting when the probe command is unavailable", async () => {
   const dir = tempDir();
-  const result = await run(task(dir, { id: "no-probe", prompt: "must not run" }));
+  const result = await run(task(dir, { id: "no-probe", prompt: "must not run", fullConfig: true }));
   expect(result.outcome).toBe("failed");
   expect(result.errorKind).toBe("startup");
   expect(result.errorMessage).toContain("probe extension is unavailable");

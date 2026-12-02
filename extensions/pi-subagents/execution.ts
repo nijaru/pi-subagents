@@ -14,6 +14,7 @@ export interface ChildTask {
   readonly persist?: boolean;
   readonly resume?: string;
   readonly trustProject?: boolean;
+  readonly fullConfig?: boolean;
   readonly excludeTools?: readonly string[];
   readonly executionTimeoutMs?: number;
   readonly startupTimeoutMs?: number;

@@ -1,29 +1,41 @@
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { getRpcInvocation } from "../extensions/pi-subagents/launch.ts";
-import { cleanupChild, hasExited, spawnDeathWatchdog, sweepRootProcessGroup } from "../extensions/pi-subagents/process-tree.ts";
+import { cleanupChild, hasExited, sweepRootProcessGroup } from "../extensions/pi-subagents/process-tree.ts";
 
 function groupAlive(pid: number): boolean {
   try { process.kill(-pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
-test.skipIf(process.platform === "win32")("watchdog keeps a live child group until the parent pipe closes", async () => {
-  const victim = spawn("sh", ["-c", "sleep 30"], { detached: true, stdio: "ignore" });
+test.skipIf(process.platform === "win32").each(["starting", "armed"])("SIGKILL of the heartbeat owner cleans the protected group (%s)", async phase => {
+  // Keep the group leader reapable even on test hosts whose PID 1 ignores zombies.
+  const victim = spawn("sh", ["-c", phase === "starting" ? "trap '' TERM; exec sleep 30" : "exec sleep 30"], { detached: true, stdio: "ignore" });
   const pid = victim.pid!;
-  const command = getRpcInvocation({ id: "watchdog", prompt: "x", cwd: process.cwd(), tools: [] }).command;
-  const watchdog = await spawnDeathWatchdog(victim, command);
-  expect(watchdog).toBeDefined();
+  const command = getRpcInvocation({ id: "watchdog", prompt: "x", cwd: process.cwd(), tools: [], persist: false }).command;
+  const module = new URL("../extensions/pi-subagents/process-tree.ts", import.meta.url);
+  const owner = spawn(command, ["--input-type=module", "-e", `
+    import { spawnDeathWatchdog, waitForWatchdogReady } from ${JSON.stringify(module.href)};
+    const guard = spawnDeathWatchdog({ pid: ${pid} }, ${JSON.stringify(command)});
+    ${phase === "armed" ? "await waitForWatchdogReady(guard, AbortSignal.timeout(5000));" : "guard.stdout.destroy();"}
+    process.stdout.write("owned");
+    setInterval(() => {}, 1000);
+  `], { stdio: ["ignore", "pipe", "inherit"] });
   try {
-    await Bun.sleep(250);
+    const owned = await new Promise<string>((resolve, reject) => {
+      owner.stdout.once("data", chunk => resolve(chunk.toString()));
+      owner.once("error", reject);
+      owner.once("exit", () => reject(new Error("Heartbeat owner exited before the crash test.")));
+    });
+    expect(owned).toBe("owned");
     expect(groupAlive(pid)).toBe(true);
-    watchdog!.stdin!.end();
+    owner.kill("SIGKILL"); // No hooks or explicit cleanup in the owner.
     const deadline = Date.now() + 8_000;
     while (groupAlive(pid) && Date.now() < deadline) await Bun.sleep(25);
     expect(groupAlive(pid)).toBe(false);
   } finally {
+    owner.kill("SIGKILL");
     try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
-    watchdog?.kill("SIGKILL");
   }
 }, 15_000);
 

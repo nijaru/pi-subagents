@@ -15,7 +15,6 @@ export class CompletionDelivery {
   private closed = false;
   private idle = false;
   private scheduled?: ReturnType<typeof setImmediate>;
-  private readonly advertised = new Set<string>();
 
   constructor(private readonly children: SessionChildren, private readonly wake: (message: ReturnType<typeof notice>) => void) {}
 
@@ -45,15 +44,6 @@ export class CompletionDelivery {
     this.idle = false;
   }
 
-  turnStarted(): void { this.advertised.clear(); }
-
-  inbox() {
-    if (this.closed) return [];
-    const results = this.children.unread().filter((result) => !this.advertised.has(result.id));
-    for (const result of results) this.advertised.add(result.id);
-    return results;
-  }
-
   boundary(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext): BoundaryResult | undefined {
     if (this.closed) return;
     this.bind(ctx);
@@ -81,7 +71,6 @@ export class CompletionDelivery {
     this.closed = true;
     if (this.scheduled) clearImmediate(this.scheduled);
     this.scheduled = undefined;
-    this.advertised.clear();
     try { this.ctx?.ui?.setStatus("subagents", undefined); } catch { /* Host may already be gone. */ }
   }
 }

@@ -63,7 +63,6 @@ describe("session ownership through detached results", () => {
       ...execution.facts, outcome: "completed", finishedAt: 3, cleanup: { status: "confirmed" },
     } };
     expect(c.children.unread()).toEqual([]);
-    expect(c.children.takePendingUsage()).toBeUndefined();
     expect(c.children.pruneCollected()).toBe(0);
     expect(() => c.children.resumeTarget(runs[0]!.id)).toThrow("still running");
     expect(() => c.start()).toThrow("maximum 4");
@@ -102,15 +101,13 @@ describe("session ownership through detached results", () => {
     expect(c.children.pruneCollected()).toBe(0);
     expect(() => c.start()).toThrow("maximum 4");
     expect(c.executions).toHaveLength(4);
-    expect(c.children.takePendingUsage()?.input).toBe(7);
-    expect(c.children.takePendingUsage()).toBeUndefined();
     await c.children.close();
   });
 
   test("launch inputs and every outward snapshot are isolated from execution and registry state", async () => {
     const c = controlled();
     const options = { prompt: "original task", tools: ["read"], excludeTools: ["write"], cwd: process.cwd(), model: "fixture/model" };
-    const run = c.start({ ...options, emit: corrupt });
+    const run = c.start(options);
     options.tools.push("bash");
     options.excludeTools.push("edit");
     options.prompt = "later task";
@@ -156,7 +153,6 @@ describe("session ownership through detached results", () => {
     corrupt(c.children.unread()[0]!);
     corrupt((await c.children.wait([run.id], 1))[0]!);
     expect(c.children.get(run.id)).toEqual(terminal);
-    expect(c.children.takePendingUsage()).toMatchObject(expected.usage);
     await c.children.close();
   });
 
@@ -190,15 +186,12 @@ describe("session ownership through detached results", () => {
     expect(c.children.get(run.id)).toMatchObject({ phase: "stopping", state: { status: "running" } });
     expect(c.children.unread()).toEqual([]);
     expect(c.children.pruneCollected()).toBe(0);
-    expect(c.children.takePendingUsage()).toBeUndefined();
     c.executions[0]!.finish({ outcome: "cancelled", stopReason: "aborted" });
     const first = await stopping;
     expect(c.notices).toEqual([]);
     expect(c.children.unread()).toEqual([]);
     corrupt(first);
     expect(await c.children.stop(run.id)).toMatchObject({ tools: ["read"], state: { outcome: "cancelled" }, usage: { input: 5 } });
-    expect(c.children.takePendingUsage()?.input).toBe(5);
-    expect(c.children.takePendingUsage()).toBeUndefined();
     await c.children.close();
   });
 
@@ -351,7 +344,7 @@ describe("join, collection, and retention contracts", () => {
     }
   });
 
-  test("overlapping waits and stop return the same terminal report without duplicate usage or stranded joins", async () => {
+  test("overlapping waits and stop return the same terminal report without stranded joins", async () => {
     const c = controlled();
     const a = c.start(); const b = c.start();
     c.executions[0]!.facts.usage.input = 5;
@@ -362,8 +355,6 @@ describe("join, collection, and retention contracts", () => {
     expect((await two)[0]!.state).toMatchObject({ outcome: "cancelled" });
     expect((await stop).state).toMatchObject({ outcome: "cancelled" });
     expect(c.notices).toEqual([]);
-    expect(c.children.takePendingUsage()?.input).toBe(5);
-    expect(c.children.takePendingUsage()).toBeUndefined();
     c.executions[1]!.finish();
     await c.executions[1]!.done;
     expect(c.children.unread().map((result) => result.id)).toEqual([b.id]);
@@ -403,35 +394,6 @@ describe("join, collection, and retention contracts", () => {
     await c.children.close();
   });
 
-  test("charges cleanup-completed executions once, independently of repeated retrieval and eviction", async () => {
-    const c = controlled();
-    const active = c.start();
-    const run = c.start();
-    c.executions[1]!.facts.usage.input = 5;
-    expect(c.children.takePendingUsage()).toBeUndefined();
-    c.executions[1]!.finish();
-    await c.executions[1]!.done;
-    c.children.get(run.id);
-    c.children.unread();
-    await c.children.wait([run.id], 1);
-    await c.children.stop(run.id);
-    expect(c.children.takePendingUsage()?.input).toBe(5);
-    expect(c.children.takePendingUsage()).toBeUndefined();
-    for (let index = 0; index <= MAX_RETAINED_RUNS; index++) {
-      const next = c.start();
-      const execution = c.executions.at(-1)!;
-      execution.facts.usage.input = 2;
-      execution.finish();
-      await execution.done;
-      await c.children.wait([next.id], 1);
-    }
-    expect(() => c.children.get(run.id)).toThrow("Unknown child");
-    expect(c.children.list()).toHaveLength(MAX_RETAINED_RUNS);
-    expect(c.children.get(active.id)).toMatchObject({ id: active.id, state: { status: "running" } });
-    expect(c.children.takePendingUsage()?.input).toBe((MAX_RETAINED_RUNS + 1) * 2);
-    expect(c.children.takePendingUsage()).toBeUndefined();
-    await c.children.close();
-  });
 
   test("never evicts unread results; collecting one permits only that result to be replaced", async () => {
     const c = controlled();
@@ -451,19 +413,16 @@ describe("join, collection, and retention contracts", () => {
     await c.children.close();
   });
 
-  test("shutdown fences admission, progress and notices but retains usage through cleanup", async () => {
+  test("shutdown fences admission and notices through cleanup", async () => {
     const c = controlled({ finishOnCancel: false });
     const completed = c.start();
     c.executions[0]!.facts.usage.input = 5;
     c.executions[0]!.finish();
     await c.executions[0]!.done;
-    let updates = 0;
-    c.start({ emit: () => { updates++; } });
-    c.executions[1]!.facts.usage.input = 7;
+    c.start();
     const closing = c.children.close();
     let closed = false;
     void closing.then(() => { closed = true; });
-    c.executions[1]!.publish("stale update");
     await Promise.resolve();
     expect(closed).toBe(false);
     expect(c.children.isClosed).toBe(true);
@@ -472,28 +431,18 @@ describe("join, collection, and retention contracts", () => {
     expect(c.executions[1]!.cancelCalls).toBe(1);
     c.executions[1]!.finish({ outcome: "cancelled" });
     await closing;
-    c.executions[1]!.publish("late update");
-    expect(updates).toBe(0);
     expect(c.notices).toEqual([completed.id]);
     expect(c.children.list()).toEqual([]);
-    const failure = () => c.children.persistPendingUsage(() => { throw new Error("append failed"); });
-    expect(failure).toThrow("append failed");
-    expect(c.children.takePendingUsage()?.input).toBe(12);
-    expect(c.children.takePendingUsage()).toBeUndefined();
     await c.children.close();
   });
 
-  test("presentation failures cannot lose reports, usage, or admission", async () => {
+  test("presentation failures cannot lose reports or admission", async () => {
     const fixture = controlledSupervisor();
     const children = new SessionChildren(fixture.supervisor, () => { throw new Error("UI unavailable"); });
-    const run = children.start({ prompt: "x", tools: [], cwd: process.cwd(), emit() { throw new Error("renderer failed"); } });
-    fixture.executions[0]!.publish("first update");
-    fixture.executions[0]!.publish("second update");
-    fixture.executions[0]!.facts.usage.input = 5;
+    const run = children.start({ prompt: "x", tools: [], cwd: process.cwd() });
     fixture.executions[0]!.finish();
     await fixture.executions[0]!.done;
     expect((await children.wait([run.id], 1))[0]!.output).toBe("done");
-    expect(children.takePendingUsage()?.input).toBe(5);
     expect(children.pruneCollected()).toBe(1);
     await children.close();
   });

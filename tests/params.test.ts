@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { excludedChildTools, MCP_RESOURCE_TOOLS, resolveCwd, selectTools, validateCommand, SubagentParamsSchema } from "../extensions/pi-subagents/params.ts";
 import { Check } from "typebox/value";
 import { childEnvironment } from "../extensions/pi-subagents/env.ts";
+import { childProfile } from "../extensions/pi-subagents/launch-profile.ts";
 import { isChildProcess, processTimeoutMs, TIMEOUT_ENV, STARTUP_TIMEOUT_ENV, startupTimeoutMs, MAX_PROCESS_TIMEOUT_MS, MAX_STARTUP_TIMEOUT_MS, foregroundBudgetMs, DEFAULT_FOREGROUND_MS, MAX_WAIT_MS } from "../extensions/pi-subagents/limits.ts";
 
 let env: NodeJS.ProcessEnv;
@@ -13,10 +14,21 @@ afterEach(() => {
 
 describe("tool selection", () => {
   test("has usable defaults without enabling control tools", () => {
-    expect(selectTools(undefined, ["read", "bash", "edit", "write", "subagent", "intercom", "web_search"], ["mcp__server__lookup"])).toEqual(["read", "web_search"]);
+    expect(selectTools(undefined, ["read", "bash", "edit", "write", "subagent", "intercom", "web_search"], ["mcp__server__lookup"])).toEqual(["read"]);
     expect(selectTools(undefined, ["read"], ["web_search"])).toEqual(["read"]);
     expect(() => selectTools(undefined, [], ["mcp__server__lookup"])).toThrow("tools: []");
     expect(selectTools([], [], [])).toEqual([]);
+  });
+  test("only lean read-only launches can skip crash protection", () => {
+    expect(childProfile({ tools: [] })).toEqual({ configured: false, protectOnParentDeath: false });
+    expect(childProfile({ tools: ["read", "grep"] })).toEqual({ configured: false, protectOnParentDeath: false });
+    for (const tool of ["bash", "edit", "write"]) {
+      expect(childProfile({ tools: ["read", tool] })).toEqual({ configured: true, protectOnParentDeath: true });
+    }
+    expect(childProfile({ tools: ["read"], persist: true })).toEqual({ configured: false, protectOnParentDeath: true });
+    for (const profile of [{ tools: ["read", "web_search"] }, { tools: ["read"], fullConfig: true }, { tools: [], trustProject: true }]) {
+      expect(childProfile(profile)).toEqual({ configured: true, protectOnParentDeath: true });
+    }
   });
   test("explicit tools may be active or callable, but not merely registered", () => {
     expect(selectTools(["query-docs"], ["read", "query-docs"], [])).toEqual(["query-docs"]);
@@ -93,7 +105,8 @@ describe("provider-neutral argument limits", () => {
     ["model", 512], ["cwd", 4096], ["id", 128], ["resume", 4096], ["label", 80],
   ] as const)("%s retains its length bounds outside the sampling schema", (field, maximum) => {
     const base = field === "id" ? { command: "status" } : { command: "run", prompt: "x" };
-    expect(() => validateCommand({ ...base, [field]: "x".repeat(maximum) } as any)).not.toThrow();
+    const valid = field === "model" ? `p/${"x".repeat(maximum - 2)}` : "x".repeat(maximum);
+    expect(() => validateCommand({ ...base, [field]: valid } as any)).not.toThrow();
     for (const value of ["", "x".repeat(maximum + 1)]) {
       const input = { ...base, [field]: value } as any;
       expect(Check(SubagentParamsSchema, input)).toBe(true);

@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { addAbortSignal } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -70,52 +71,25 @@ function terminateProcessGroup(child: ChildProcess, signal: NodeJS.Signals): voi
  * SIGKILL. Windows needs a native job object for the same effect, so it keeps
  * the graceful-shutdown-only guarantee.
  */
-export async function spawnDeathWatchdog(child: ChildProcess, command: string): Promise<ChildProcess | undefined> {
+export function spawnDeathWatchdog(child: ChildProcess, command: string): ChildProcess | undefined {
   if (process.platform === "win32" || !child.pid) return undefined;
   const watchdog = spawn(command, [fileURLToPath(new URL("./death-watchdog.mjs", import.meta.url)), String(child.pid)], {
-    stdio: ["pipe", "pipe", "ignore"], detached: true, env: {},
+    stdio: ["pipe", "pipe", "pipe"], detached: true, env: {},
   });
   watchdog.stdin?.on("error", () => {});
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const stdout = watchdog.stdout!;
-      let ready = "";
-      let settled = false;
-      const finish = (error?: Error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        watchdog.off("error", fail);
-        watchdog.off("exit", exited);
-        stdout.off("data", data);
-        stdout.off("end", ended);
-        stdout.off("error", fail);
-        if (error) reject(error); else resolve();
-      };
-      const fail = (error: Error) => finish(error);
-      const exited = () => finish(new Error("Watchdog exited before readiness."));
-      const data = (chunk: Buffer) => {
-        ready += chunk.toString();
-        if (ready.length > 16) finish(new Error("Invalid watchdog readiness."));
-      };
-      const ended = () => ready === "ready\n" ? finish() : exited();
-      const timer = setTimeout(() => finish(new Error("Watchdog readiness timed out.")), 5000);
-      watchdog.once("error", fail);
-      watchdog.once("exit", exited);
-      stdout.on("data", data);
-      stdout.once("end", ended);
-      stdout.once("error", fail);
-    });
-    watchdog.on("error", () => {});
-    watchdog.stdout?.destroy();
-    // Cleanup alone must never keep the parent's event loop alive.
-    watchdog.unref();
-    return watchdog;
-  } catch (error) {
-    watchdog.stdin?.end();
-    watchdog.kill("SIGKILL");
-    throw error;
+  watchdog.unref();
+  return watchdog;
+}
+
+/** Abort only the readiness read. The owner keeps the heartbeat through child cleanup. */
+export async function waitForWatchdogReady(watchdog: ChildProcess, signal: AbortSignal): Promise<void> {
+  const record = "ready\n";
+  let received = "";
+  for await (const chunk of addAbortSignal(signal, watchdog.stdout!)) {
+    received += chunk.toString();
+    if (!record.startsWith(received)) throw new Error("Invalid child RPC watchdog readiness.");
   }
+  if (received !== record) throw new Error("Child RPC watchdog closed stdout before readiness.");
 }
 
 /** Sweep only the detached root group after its leader exits. */
@@ -171,8 +145,10 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
   });
 }
 
+export interface DeathWatchdog { process: ChildProcess; ready: boolean }
+
 /** One cleanup owner; its outer deadline is independent of task/startup timers. */
-export async function cleanupChild(child: ChildProcess, watchdog: ChildProcess | undefined, orderly: boolean): Promise<{ leaderExited: boolean; error?: string }> {
+export async function cleanupChild(child: ChildProcess, watchdog: DeathWatchdog | undefined, orderly: boolean): Promise<{ leaderExited: boolean; error?: string }> {
   const controller = new AbortController();
   // This cleanup transaction owns the snapshot through confirmation. Detached
   // descendants can be reparented when the leader exits, so do not rediscover
@@ -231,20 +207,27 @@ export async function cleanupChild(child: ChildProcess, watchdog: ChildProcess |
     if (!observedTree) return "Child exited before its descendants could be observed; escaped-descendant cleanup is unconfirmed.";
     return hasExited(child) ? undefined : "Child process exit could not be confirmed after cleanup.";
   };
+  let error: string | undefined;
   try {
-    const error = await Promise.race([cleanup(), deadline]);
-    return { leaderExited: hasExited(child), ...(error ? { error } : {}) };
-  } catch (error) {
+    error = await Promise.race([cleanup(), deadline]);
+  } catch (cause) {
     controller.abort();
     try { terminate("SIGKILL"); } catch { /* Best effort; report unconfirmed cleanup. */ }
     await waitForExit(child, 1_000);
-    return { leaderExited: hasExited(child), error: `Child process cleanup failed: ${error instanceof Error ? error.message : error}` };
+    error = `Child process cleanup failed: ${cause instanceof Error ? cause.message : cause}`;
   } finally {
     if (timer) clearTimeout(timer);
     // Only disarm after orderly shutdown/escalation, never before async hooks.
-    watchdog?.stdin?.end();
+    watchdog?.process.stdin?.end();
     child.stdin?.destroy();
     child.stdout?.destroy();
     child.stderr?.destroy();
   }
+  // A guard stuck before installing the EOF handler cannot be retired by EOF.
+  if (watchdog && !watchdog.ready && !hasExited(watchdog.process)) {
+    watchdog.process.kill("SIGKILL");
+    await waitForExit(watchdog.process, 1_000);
+    if (!hasExited(watchdog.process)) error ??= "Watchdog exit could not be confirmed after cleanup.";
+  }
+  return { leaderExited: hasExited(child), ...(error ? { error } : {}) };
 }

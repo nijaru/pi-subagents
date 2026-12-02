@@ -13,7 +13,6 @@ export const DEFAULT_WAIT_MS = 300_000;
 export const MAX_WAIT_MS = 600_000;
 /** How long a foreground `run` blocks the parent turn before handing off to background work. */
 export const DEFAULT_FOREGROUND_MS = 60_000;
-export const RUNTIME_UPDATE_INTERVAL_MS = 1_000;
 export const RUNNING_PROGRESS_TEXT = "Working...";
 export const DEPTH_ENV = "PI_SUBAGENT_DEPTH";
 export const RUN_ID_ENV = "PI_SUBAGENT_RUN_ID";

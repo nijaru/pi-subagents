@@ -1,5 +1,6 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ChildTask } from "./execution.ts";
+import { childProfile } from "./launch-profile.ts";
 import { PROBE_COMMAND, type ProbeReport } from "./probe-protocol.ts";
 import type { ChildRpc } from "./rpc.ts";
 
@@ -20,15 +21,19 @@ export async function prepareChild(rpc: ChildRpc, task: ChildTask, readiness: Pr
     }
     await rpc.request({ type: "set_thinking_level", level: task.thinking }, remaining());
   }
-  const commands = (await rpc.request({ type: "get_commands" }, remaining())).data?.commands;
-  if (!Array.isArray(commands) || !commands.some((command) => command.name === PROBE_COMMAND && command.source === "extension")) throw new Error("Child probe extension is unavailable.");
-  const response = await rpc.request({ type: "prompt", message: `/${PROBE_COMMAND}` }, remaining());
-  if (response.data?.disposition !== "handled") throw new Error("Child probe command was not handled.");
-  const report = await readiness;
-  if (!report) throw new Error("Child probe ended without readiness.");
-  const missing = task.tools.filter((tool) => !report.tools.includes(tool));
-  if (missing.length) throw new Error(`Requested child tools are unavailable: ${missing.join(", ")}`);
-  if (report.tools.length !== task.tools.length || new Set(report.tools).size !== task.tools.length) throw new Error("Child tool selection did not match request.");
+  // The lean CLI has only built-in tools. Only configured extensions can add
+  // delayed registration or reach tools through a nested dispatcher.
+  if (childProfile(task).configured) {
+    const commands = (await rpc.request({ type: "get_commands" }, remaining())).data?.commands;
+    if (!Array.isArray(commands) || !commands.some((command) => command.name === PROBE_COMMAND && command.source === "extension")) throw new Error("Child probe extension is unavailable.");
+    const response = await rpc.request({ type: "prompt", message: `/${PROBE_COMMAND}` }, remaining());
+    if (response.data?.disposition !== "handled") throw new Error("Child probe command was not handled.");
+    const report = await readiness;
+    if (!report) throw new Error("Child probe ended without readiness.");
+    const missing = task.tools.filter((tool) => !report.tools.includes(tool));
+    if (missing.length) throw new Error(`Requested child tools are unavailable: ${missing.join(", ")}`);
+    if (report.tools.length !== task.tools.length || new Set(report.tools).size !== task.tools.length) throw new Error("Child tool selection did not match request.");
+  }
   const state = (await rpc.request({ type: "get_state" }, remaining())).data;
   if (!state?.model) throw new Error("Child has no selected model.");
   const model = `${state.model.provider}/${state.model.id}`;

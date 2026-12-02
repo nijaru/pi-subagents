@@ -2,9 +2,9 @@ import { randomInt, randomUUID } from "node:crypto";
 import { truncateOutput } from "./bounds.ts";
 import { MAX_CONCURRENCY, MAX_DIAGNOSTIC_BYTES, MAX_RETAINED_RUNS } from "./limits.ts";
 import type { ChildExecution, ChildSupervisor, ChildTask, ExecutionReport, ExecutionSnapshot } from "./execution.ts";
-import { addUsage, emptyUsage, type ChildResult, type UsageRecord } from "./types.ts";
+import type { ChildResult } from "./types.ts";
 
-export type StartChild = Omit<ChildTask, "id"> & { wake?: boolean; emit?: (result: ChildResult, progress: string) => void };
+export type StartChild = Omit<ChildTask, "id"> & { wake?: boolean };
 interface RetainedChild {
   readonly task: ChildTask;
   readonly handle: string;
@@ -19,7 +19,6 @@ export class SessionChildren {
   private readonly children = new Map<string, RetainedChild>();
   private readonly changes = new Set<() => void>();
   private closed = false;
-  private pendingUsage?: UsageRecord;
   private nextHandle = randomInt(1, 1_000_000);
 
   constructor(private readonly supervisor: ChildSupervisor, private readonly available: () => void) {}
@@ -37,7 +36,7 @@ export class SessionChildren {
       if (!oldest) throw new Error("Retained child results are unread, running, or cleanup-unconfirmed. Read completed results with wait before starting more children.");
       this.children.delete(oldest.task.id);
     }
-    const { emit, wake = true, ...input } = options;
+    const { wake = true, ...input } = options;
     const task: ChildTask = Object.freeze({ ...input, id: randomUUID(), tools: Object.freeze([...input.tools]),
       excludeTools: input.excludeTools ? Object.freeze([...input.excludeTools]) : undefined });
     // create is effect-free; reserve before start can spawn, publish, or call extensions.
@@ -46,18 +45,10 @@ export class SessionChildren {
     this.children.set(task.id, child);
     void owner.done.then((report) => {
       child.execution = { status: "finished", report: structuredClone(report) };
-      // Closing fences presentation, not accounting: cancellation can still
-      // produce a final report with usage observed before interruption.
-      this.pendingUsage ??= emptyUsage();
-      addUsage(this.pendingUsage, report.usage);
       this.changed();
       this.announce();
     });
-    let present = emit;
-    owner.start((progress) => {
-      if (this.closed || !present || progress === undefined) return;
-      try { present(this.project(child), progress); } catch { present = undefined; }
-    });
+    owner.start();
     return this.project(child);
   }
 
@@ -121,24 +112,6 @@ export class SessionChildren {
       count++;
     }
     return count;
-  }
-
-  takePendingUsage(): UsageRecord | undefined {
-    const usage = this.pendingUsage;
-    this.pendingUsage = undefined;
-    return usage;
-  }
-
-  persistPendingUsage(append: (usage: UsageRecord) => void): void {
-    const usage = this.takePendingUsage();
-    if (!usage) return;
-    try {
-      append(usage);
-    } catch (error) {
-      if (this.pendingUsage) addUsage(usage, this.pendingUsage);
-      this.pendingUsage = usage;
-      throw error;
-    }
   }
 
   pruneCollected(): number {

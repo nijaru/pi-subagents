@@ -34,7 +34,6 @@ function controlled() {
   } as unknown as ExtensionContext;
   delivery = new CompletionDelivery(children, (message) => wakes.push(message.details.handles));
   delivery.started(ctx);
-  delivery.turnStarted();
   const start = (wake = true) => children.start({ prompt: "PRIVATE_PROMPT", tools: ["read"], cwd: "/PRIVATE_WORKSPACE", wake });
   const boundary = (
     outcome: AgentActivityOutcome = "completed",
@@ -78,33 +77,9 @@ describe("non-consuming readiness announcements", () => {
     expect(c.children.unread()).toHaveLength(2);
     expect(c.boundary()).toBeUndefined();
     expect(c.boundary("completed", [], "agent_before_settle")).toBeUndefined();
-    expect(c.delivery.inbox().map((result) => result.id)).toEqual(runs.map((run) => run.id));
     expect(c.children.unread()).toHaveLength(2);
     expect((await c.children.wait(runs.map((run) => run.id), 1)).map((result) => result.output)).toEqual(["PRIVATE_REPORT", "PRIVATE_REPORT"]);
     expect(c.children.unread()).toEqual([]);
-    await c.close();
-  });
-
-  test("inbox snapshots are detached, once per turn, and independent of boundary attempts", async () => {
-    const c = controlled();
-    const run = c.start();
-    await c.finish(0);
-    const inbox = c.delivery.inbox();
-    expect(inbox.map((result) => result.id)).toEqual([run.id]);
-    inbox[0]!.tools!.push("write");
-    inbox[0]!.usage.input = 999;
-    inbox[0]!.output = "changed";
-    expect(c.delivery.inbox()).toEqual([]);
-    expect(c.boundary("completed", [], "agent_before_settle")?.continue).toBe(true);
-    c.delivery.turnStarted();
-    expect(c.delivery.inbox()[0]).toMatchObject({ tools: ["read"], output: "PRIVATE_REPORT", usage: { input: 0 } });
-    expect(c.delivery.inbox()).toEqual([]);
-    // A new turn rearms tool-boundary advertising, not continuation attempts.
-    expect(c.boundary()).toBeUndefined();
-    await c.children.wait([run.id], 1);
-    c.delivery.turnStarted();
-    expect(c.delivery.inbox()).toEqual([]);
-    expect(c.children.pruneCollected()).toBe(1);
     await c.close();
   });
 
@@ -115,7 +90,6 @@ describe("non-consuming readiness announcements", () => {
     await c.finish(0);
     await joining;
     expect(c.boundary()).toBeUndefined();
-    expect(c.delivery.inbox()).toEqual([]);
     c.delivery.settled(c.ctx);
     expect(c.statuses.at(-1)).toBeUndefined();
     await c.drain();
@@ -133,7 +107,6 @@ describe("non-consuming readiness announcements", () => {
     await expect(joining).rejects.toThrow("Wait cancelled");
     expect(c.executions[0]!.cancelCalls).toBe(0);
     await c.finish(0);
-    expect(c.delivery.inbox().map((result) => result.id)).toEqual([run.id]);
     expect(c.boundary()?.continue).toBe(true);
     expect(c.children.pruneCollected()).toBe(0);
     await c.close();
@@ -146,14 +119,12 @@ describe("non-consuming readiness announcements", () => {
     if (failure === "signal") c.ctx.signal = AbortSignal.abort();
     expect(c.boundary(failure === "signal" ? "completed" : failure, [], failure === "error" ? "agent_before_settle" : "turn_end")).toBeUndefined();
     c.ctx.signal = new AbortController().signal;
-    c.delivery.turnStarted();
     expect(c.boundary("completed", [], "agent_before_settle")).toBeUndefined();
     c.delivery.settled(c.ctx);
     expect(c.statuses.at(-1)).toBe("1 unread child result");
     await c.drain();
     expect(c.wakes).toEqual([]);
     c.delivery.started(c.ctx);
-    c.delivery.turnStarted();
     expect(c.boundary()).toBeUndefined();
     c.start();
     await c.finish(1);
@@ -180,13 +151,10 @@ describe("non-consuming readiness announcements", () => {
     // Simulate a later extension dropping the draft: no commit or transcript
     // reconciliation is needed because a notice never owns the report.
     expect(c.boundary()).toBeUndefined();
-    c.delivery.turnStarted();
     expect(c.boundary("completed", [], "agent_before_settle")).toBeUndefined();
     c.delivery.settled(c.ctx);
     expect(c.children.unread().map((result) => result.id)).toEqual([run.id]);
-    expect(c.delivery.inbox()[0]?.id).toBe(run.id);
     c.delivery.started(c.ctx);
-    c.delivery.turnStarted();
     expect(c.boundary()).toBeUndefined();
     expect((await c.children.wait([run.id], 1))[0]!.output).toBe("PRIVATE_REPORT");
     expect(c.boundary()).toBeUndefined();
@@ -288,12 +256,10 @@ describe("non-consuming readiness announcements", () => {
     c.delivery.refreshStatus();
     c.delivery.settled(c.ctx);
     c.delivery.started(c.ctx);
-    c.delivery.turnStarted();
     expect(c.statuses).toHaveLength(count);
     expect(c.boundary()).toBeUndefined();
     await c.children.close();
     expect(c.statuses).toHaveLength(count);
-    expect(c.delivery.inbox()).toEqual([]);
     expect(c.children.unread()).toEqual([]);
   });
 });

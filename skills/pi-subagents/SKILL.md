@@ -16,21 +16,20 @@ Requires Pi 1.3.0+ from a Node/npm installation with the `pi` CLI and Node 22.19
 
 ```json
 {"command":"spawn","label":"retry investigation","prompt":"Investigate the retry failure in src/client.ts. Report concrete regressions with file/line and evidence. Do not edit files.","tools":["read"]}
-{"command":"steer","id":"sa-4821","message":"Also check the empty-input case."}
 {"command":"wait","ids":["sa-4821"]}
 ```
 
-**steer** queues an instruction after the running child's current assistant turn and tool calls. During startup it joins readiness. It cannot interrupt a model request or tool batch; acceptance is not proof of delivery. Cancelling steering stops waiting, not the child, and cannot recall an instruction already sent. A missing or cancelled acknowledgment has unknown acceptance; do not resend automatically. Successful output retains completed answers newest-first, excluding tool-use narration. `[Earlier completed answer]` separates older answers. Give corrections precedence, but do not assume a follow-up restates all prior findings. The newest answer gets the first share of the bounded report; failed/interrupted history stays chronological.
+**Advanced: `steer`.** Queue an instruction after the running child's current assistant turn and tool calls. During startup it joins readiness. It cannot interrupt a model request or tool batch; acceptance is not proof of delivery. Cancelling steering stops waiting, not the child, and cannot recall an instruction already sent. A missing or cancelled acknowledgment has unknown acceptance; do not resend automatically. Successful output retains completed answers newest-first, excluding tool-use narration. `[Earlier completed answer]` separates older answers. Give corrections precedence, but do not assume a follow-up restates all prior findings. The newest answer gets the first share of the bounded report; failed/interrupted history stays chronological.
 
 **status** inspects one handle or lists retained children without collecting reports. **stop** cancels a child and joins cleanup; safe to repeat. `status`, `wait`, `stop`, and `steer` also accept full UUIDs.
 
-An unread completion can continue the live parent once, including after it goes idle. Use `wait` after the handle notice to retrieve the report; the notice does not collect it. Wait immediately only when the result blocks further work. Use `wake: false` for manual collection. `/subagents disarm [id]` revokes pending wakes without stopping children; Parent aborts and errors that end the run also disarm them; successfully retried errors do not. Disarmed or missed notices leave the report available through `wait`.
+An unread completion can continue the live parent once, including after it goes idle. Use `wait` after the handle notice to retrieve the report; the notice does not collect it. Wait immediately only when the result blocks further work. Use `wake: false` for manual collection. `/subagents disarm [id]` revokes pending wakes without stopping children. Parent aborts and errors that end the run also disarm them; successfully retried errors do not. Disarmed or missed notices leave the report available through `wait`.
 
 ## Tools and write ownership
 
-Omitted `tools` selects active parent read/search/web tools. Request mutation tools (`bash`, `edit`, `write`) explicitly; `tools: []` is reasoning-only. Explicit names must be active or callable in the parent. Selecting codemode does not grant omitted tools: include every tool it may call. Merely registered or hidden tools are ineligible. Children are leaves; `subagent` cannot be delegated.
+Omitted `tools` selects active built-in `read`, `grep`, `find`, and `ls`. Request mutation or custom tools explicitly; `tools: []` is reasoning-only. Built-in read-only and reasoning-only work skips ambient extensions and MCP. Mutation and custom tools enable configured mode so policy hooks still run; use `fullConfig: true` only when the child needs configured extensions or a provider they register.
 
-The child verifies the exact active set before model work and blocks calls outside it, including nested calls. Runtime-only parent tools/providers and permission-hook state are not copied. Missing tools exhaust startup without submitting the task. Children inherit ordinary environment configuration, including credentials, but not parent session identity. Tool allowlists and subprocesses are not sandboxes; installed extensions still execute.
+Configured children verify their tools and block unselected nested calls. Selecting codemode does not grant omitted tools. Runtime-only parent tools, providers, and permissions are not inherited. Children are leaves; `subagent` cannot be delegated. Tool allowlists are not sandboxes.
 
 Give concurrent writers separate worktrees through `cwd`, including parent-versus-child writers. Processes share the selected workspace; the extension does not arbitrate write ownership. Do not duplicate delegated work.
 
@@ -38,7 +37,7 @@ Give concurrent writers separate worktrees through `cwd`, including parent-versu
 
 ## Continue a stopped child
 
-New children save their conversation by default; use `persist: false` for sensitive or ephemeral work. Results include `sessionFile`, also on failure; startup may fail before creating the file. Saved conversations may contain prompts/tool results and are not complete token traces.
+Children use in-memory sessions by default. Set `persist: true` at launch when you will need a saved conversation for recovery. Results include `sessionFile`, also on failure; startup may fail before creating the file. Saved conversations may contain prompts/tool results and are not complete token traces.
 
 Use `run` or `spawn` with a focused prompt and `resume: "sa-4821"`. This creates a new handle, defaults to the original cwd, and leaves the old report readable. It requires a stopped child with a saved session. Tools, model, effort, and trust follow normal launch rules, not the old handle's options.
 
@@ -71,4 +70,4 @@ Four admission slots, including cleanup-unconfirmed children, and 32 retained ha
 
 Prompts are capped at 100 KiB; responses and details at 50 KiB each. Text and structured results share one budgeted report view with truthful `outputTruncation`; larger text requires a saved session. Budget-omitted launch metadata is absent, not an empty execution value. If batch details list `sessionFile` in `omittedFields`, inspect that child alone with `status` for its full path. Never resume from a shortened prose path. Task/steering envelopes keep leading slash commands literal.
 
-Quit, reload, or session replacement stops all children and discards handles. Background work requires a live parent; the parent-death watchdog stops the child process group after a hard crash.
+Quit, reload, or session replacement stops all children and discards handles. Background work needs a live parent. POSIX crash guards protect runs with mutation tools, a saved session, or full configuration. Lean in-memory read-only runs skip the guard.

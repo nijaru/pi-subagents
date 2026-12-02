@@ -17,13 +17,8 @@ function host() {
   let tool: any;
   const commands = new Map<string, any>();
   const handlers = new Map<string, any>();
-  const bus = new Map<string, (data?: unknown) => void>();
   const notifications: string[] = [];
-  const entries: { customType: string; data: unknown }[] = [];
-  const activity = { idle: false };
   extension({
-    events: { on(name: string, handler: (data?: unknown) => void) { bus.set(name, handler); } },
-    appendEntry(customType: string, data: unknown) { entries.push({ customType, data }); },
     registerTool(value: any) { tool = value; },
     registerMessageRenderer() {},
     registerCommand(name: string, command: any) { commands.set(name, command); },
@@ -38,12 +33,15 @@ function host() {
   } as any);
   const cwd = tempDir();
   const context = {
-    cwd, hasUI: false, isIdle: () => activity.idle, tools: [{ name: "read" }, { name: "bash" }],
-    model: { provider: "parent", id: "model" }, thinkingLevel: "high",
+    cwd, hasUI: false, isIdle: () => false, tools: [{ name: "read" }, { name: "bash" }],
+    model: { provider: "parent", id: "model", reasoning: true }, thinkingLevel: "high",
+    modelRegistry: { find: (provider: string, id: string) => provider === "fixture" && id === "astra" ? {
+      provider, id, reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, xhigh: "xhigh" },
+    } : undefined },
     sessionManager: { getBranch: () => [], getSessionFile: (): string | undefined => undefined }, ui: { notify: (message: string) => notifications.push(message) },
   };
   const instance = {
-    tool, cwd, commands, notifications, context, handlers, entries, activity, bus,
+    tool, cwd, commands, notifications, context, handlers,
     execute: (params: any, signal?: AbortSignal) => tool.execute("call", params, signal, undefined, context),
   };
   hosts.push(instance);
@@ -71,11 +69,23 @@ describe("RPC-backed subagent tool", () => {
     expect(child.output).toBe("done");
     expect(child.model).toBe("parent/model");
     expect(child.thinking).toBe("high");
-    expect(child.sessionFile).toContain("sessions");
+    expect(child.sessionFile).toBeUndefined();
     expect(child.deadline).toBeUndefined();
+    expect(child.usage.input).toBe(2);
     expect(value.isError).toBe(false);
     expect(value.structuredContent).toEqual(value.details);
     const capture = JSON.parse(fs.readFileSync(path.join(fs.realpathSync.native(h.cwd), ".fake-rpc-capture.json"), "utf8"));
+    for (const flag of ["--no-extensions", "--no-mcp", "--no-session"]) expect(capture.args).toContain(flag);
+    expect(capture.args).not.toContain("--extension");
+    expect(capture.args).not.toContain("--exclude-tools");
+  });
+
+  test("configured launch still excludes unselected tools", async () => {
+    const h = host();
+    await h.execute({ command: "run", prompt: "hello", tools: ["read"], fullConfig: true });
+    const capture = JSON.parse(fs.readFileSync(path.join(h.cwd, ".fake-rpc-capture.json"), "utf8"));
+    expect(capture.args).toContain("--extension");
+    expect(capture.args).not.toContain("--no-extensions");
     expect(capture.args).toContain("--exclude-tools");
     const excluded = capture.args[capture.args.indexOf("--exclude-tools") + 1].split(",");
     expect(excluded).toContain("mcp__*");
@@ -84,39 +94,11 @@ describe("RPC-backed subagent tool", () => {
     expect(excluded).not.toContain("read");
   });
 
-  test.each(["idle", "settled", "shutdown"] as const)("records pending usage once at %s without charging a later tool result", async (boundary) => {
+  test("rejects a known invalid model effort before creating a child", async () => {
     const h = host();
-    const launched = await h.execute({ command: "spawn", prompt: "background", tools: [] });
-    const handle = launched.details.results[0].handle;
-    const toolResult = () => h.handlers.get("tool_result")({ toolName: "subagent" });
-    expect(toolResult()).toBeUndefined();
-    h.activity.idle = boundary === "idle";
-    const joined = await h.execute({ command: "wait", ids: [handle], timeoutMs: 5000 });
-    expect(joined.details.results[0].state.status).toBe("terminal");
-    if (boundary !== "idle") expect(h.entries).toEqual([]);
-    if (boundary === "settled") {
-      h.activity.idle = true;
-      h.handlers.get("agent_settled")({ aborted: true }, h.context);
-    }
-    if (boundary === "shutdown") await h.handlers.get("session_shutdown")();
-    expect(h.entries).toEqual([{ customType: "subagent-usage", data: expect.objectContaining({ input: 2, output: 3, totalTokens: 9 }) }]);
-    expect(toolResult()).toBeUndefined();
-    h.handlers.get("agent_settled")({ aborted: false }, h.context);
-    await h.handlers.get("session_shutdown")();
-    expect(h.entries).toHaveLength(1);
-  });
-
-  test("native tool-result accounting drains usage before settlement or shutdown", async () => {
-    const h = host();
-    const run = await h.execute({ command: "run", prompt: "foreground", tools: [] });
-    const { turns: _turns, ...usage } = run.details.results[0].usage;
-    const event = { toolName: "subagent", usage, isError: true };
-    expect(h.handlers.get("tool_result")(event)?.usage).toMatchObject({ input: 4, totalTokens: 18 });
-    expect(event.usage.input).toBe(2);
-    expect(h.handlers.get("tool_result")(event)).toBeUndefined();
-    h.handlers.get("agent_settled")({ aborted: false }, h.context);
-    await h.handlers.get("session_shutdown")();
-    expect(h.entries).toEqual([]);
+    await expect(h.execute({ command: "spawn", prompt: "x", tools: [], model: "fixture/astra", thinking: "medium" })).rejects.toThrow("supported: high, xhigh");
+    expect((await h.execute({ command: "status" })).details.results).toEqual([]);
+    expect(fs.existsSync(path.join(h.cwd, ".fake-rpc-capture.json"))).toBe(false);
   });
 
   test("invalid resource limits cannot launch children or reserve admission", async () => {
@@ -168,7 +150,7 @@ describe("RPC-backed subagent tool", () => {
   test("resumes a retained handle in its original cwd with a new handle", async () => {
     const h = host();
     const childCwd = tempDir();
-    const first = (await h.execute({ command: "run", prompt: "first", tools: [], cwd: childCwd })).details.results[0];
+    const first = (await h.execute({ command: "run", prompt: "first", tools: [], cwd: childCwd, persist: true })).details.results[0];
     // The fake CLI does not persist a transcript; provide its session header.
     fs.writeFileSync(first.sessionFile, `${JSON.stringify({ type: "session", cwd: childCwd })}\n`);
     const second = (await h.execute({ command: "run", prompt: "continue", tools: [], resume: first.handle, thinking: "low" })).details.results[0];
@@ -262,26 +244,6 @@ describe("RPC-backed subagent tool", () => {
       h.handlers.get("before_agent_start")?.({}, h.context);
       expect(boundary()).toBeUndefined();
     } finally { await h.execute({ command: "stop", id }); }
-  });
-
-  test("shared wake events report and disarm only armed children", async () => {
-    const h = host();
-    const start = (wake?: boolean) => h.execute({ command: "spawn", prompt: "SCENARIO=steer", tools: [], wake });
-    const armed = (await start()).details.results[0].handle;
-    const manual = (await start(false)).details.results[0].handle;
-    const pending = () => {
-      let marked = false;
-      h.bus.get("nijaru:continuation:pending")!({ markPending: () => { marked = true; } });
-      return marked;
-    };
-    try {
-      expect(pending()).toBe(true);
-      h.bus.get("nijaru:continuation:disarm")!();
-      expect(pending()).toBe(false);
-      expect((await h.execute({ command: "status", id: armed })).details.results[0].state.status).toBe("running");
-    } finally {
-      await Promise.all([armed, manual].map((id) => h.execute({ command: "stop", id })));
-    }
   });
 
   test("relative resumes use the parent cwd and cannot target its active session", async () => {

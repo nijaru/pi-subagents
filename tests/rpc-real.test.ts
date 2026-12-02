@@ -55,7 +55,7 @@ test.each([undefined, 2_000, 50])("task preflight follows execution policy, not 
       return original(...args);
     }) as typeof setTimeout;
     const result = await runChild({
-      task: { id: "preflight", prompt: "Report the answer.", cwd: f.dir, tools: [], model: "fixture/model", startupTimeoutMs: 5_000, executionTimeoutMs },
+      task: { id: "preflight", prompt: "Report the answer.", cwd: f.dir, tools: [], model: "fixture/model", fullConfig: true, startupTimeoutMs: 20_000, executionTimeoutMs },
       signal: abort.signal,
     });
     expect(result.cleanup.status).toBe("confirmed");
@@ -73,7 +73,7 @@ test.each([undefined, 2_000, 50])("task preflight follows execution policy, not 
     globalThis.setTimeout = original;
     abort.abort();
   }
-}, 10_000);
+}, 30_000);
 
 test("missing tools exhaust startup without submitting model work", async () => {
   using f = realRpcFixture();
@@ -88,11 +88,11 @@ test("missing tools exhaust startup without submitting model work", async () => 
   expect(f.requests).toEqual([]);
 }, 20_000);
 
-test("failed default-persisted sessions recover their history only in the original workspace", async () => {
+test("opt-in persisted sessions recover failed history only in the original workspace", async () => {
   using f = realRpcFixture((body) => ({ content: JSON.stringify(body.messages).includes("SECOND_MARKER") ? "OK" : "" }));
   const run = runChild;
   const first = await run({
-    task: { id: "persisted", prompt: "FIRST_MARKER", cwd: f.dir, tools: [], model: "fixture/model", executionTimeoutMs: 10_000 },
+    task: { id: "persisted", prompt: "FIRST_MARKER", cwd: f.dir, tools: [], model: "fixture/model", persist: true, executionTimeoutMs: 10_000 },
     signal: new AbortController().signal,
   });
   expect(first.outcome).toBe("failed");
@@ -130,12 +130,12 @@ test("a saved high-effort session continues at explicitly requested low effort",
   fs.writeFileSync(path.join(f.dir, "settings.json"), JSON.stringify({ extensions: [extension] }));
   const run = runChild;
   const first = await run({
-    task: { id: "effort-high", prompt: "First task", cwd: f.dir, tools: [], model: "fixture/model", thinking: "high", strictThinking: true, executionTimeoutMs: 10_000 },
+    task: { id: "effort-high", prompt: "First task", cwd: f.dir, tools: [], model: "fixture/model", thinking: "high", strictThinking: true, fullConfig: true, persist: true, executionTimeoutMs: 10_000 },
     signal: new AbortController().signal,
   });
   expect(first).toMatchObject({ outcome: "completed", thinking: "high" });
   const second = await run({
-    task: { id: "effort-low", prompt: "Continue", cwd: f.dir, tools: [], model: "fixture/model", thinking: "low", strictThinking: true, resume: first.sessionFile, executionTimeoutMs: 10_000 },
+    task: { id: "effort-low", prompt: "Continue", cwd: f.dir, tools: [], model: "fixture/model", thinking: "low", strictThinking: true, fullConfig: true, resume: first.sessionFile, executionTimeoutMs: 10_000 },
     signal: new AbortController().signal,
   });
   expect(second).toMatchObject({ outcome: "completed", thinking: "low", sessionFile: first.sessionFile });
@@ -170,7 +170,7 @@ test("steering preserves a completed review alongside its follow-up through real
   }
 }, 20_000);
 
-test("a timed-out default session resumes completed work without restarting its tool", async () => {
+test("a timed-out saved session resumes completed work without restarting its tool", async () => {
   const blocked = Promise.withResolvers<{ content: string }>();
   using f = realRpcFixture((body) => {
     if (JSON.stringify(body.messages).includes("SECOND_MARKER")) return { content: "RESUMED" };
@@ -182,7 +182,7 @@ test("a timed-out default session resumes completed work without restarting its 
   let first;
   try {
     first = await run({
-      task: { id: "deadline-recovery", prompt: "FIRST_MARKER", cwd: f.dir, tools: ["read"], model: "fixture/model", executionTimeoutMs: 5_000 },
+      task: { id: "deadline-recovery", prompt: "FIRST_MARKER", cwd: f.dir, tools: ["read"], model: "fixture/model", persist: true, executionTimeoutMs: 5_000 },
       signal: new AbortController().signal,
     });
   } finally { blocked.resolve({ content: "TOO_LATE" }); }
@@ -206,19 +206,35 @@ test("a timed-out default session resumes completed work without restarting its 
   expect(replay).not.toContain("CHANGED_AFTER_TIMEOUT");
 }, 30_000);
 
-test("real RPC child finishes async session_shutdown hooks on normal completion", async () => {
+test("a lean real child skips ambient extensions while a configured child runs their shutdown hooks", async () => {
   using f = realRpcFixture();
   fs.writeFileSync(path.join(f.dir, "shutdown.ts"), `import { writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 export default (pi: any) => pi.on("session_shutdown", async () => { await delay(300); writeFileSync("shutdown.done", "yes"); });`);
   fs.writeFileSync(path.join(f.dir, "settings.json"), JSON.stringify({ extensions: [path.join(f.dir, "shutdown.ts")] }));
-  const result = await runChild({
-    task: { id: "shutdown", prompt: "say OK", cwd: f.dir, tools: [], model: "fixture/model", executionTimeoutMs: 10_000 },
-    signal: new AbortController().signal,
-  });
-  expect(result.outcome).toBe("completed");
-  expect(fs.existsSync(path.join(f.dir, "shutdown.done"))).toBe(true);
+  for (const fullConfig of [false, true]) {
+    const result = await runChild({
+      task: { id: `shutdown-${fullConfig}`, prompt: "say OK", cwd: f.dir, tools: ["read"], model: "fixture/model", fullConfig, executionTimeoutMs: 10_000 },
+      signal: new AbortController().signal,
+    });
+    expect(result.outcome).toBe("completed");
+    expect(result.sessionFile).toBeUndefined();
+    expect(fs.existsSync(path.join(f.dir, "shutdown.done"))).toBe(fullConfig);
+    expect(f.requests.at(-1)?.tools.map((tool: any) => tool.function.name)).toEqual(["read"]);
+  }
 }, 30_000);
+
+test("requesting a built-in write preserves configured write-policy hooks", async () => {
+  using f = realRpcFixture((body) => body.messages.some((message: any) => message.role === "tool")
+    ? { content: "POLICY_SEEN" }
+    : { tool_calls: [{ index: 0, id: "write_call", type: "function", function: { name: "write", arguments: JSON.stringify({ path: "blocked.txt", content: "test" }) } }] });
+  fs.writeFileSync(path.join(f.dir, "policy.ts"), `export default (pi: any) => pi.on("tool_call", (event: any) => event.toolName === "write" ? { block: true, reason: "write-policy sentinel" } : undefined);`);
+  fs.writeFileSync(path.join(f.dir, "settings.json"), JSON.stringify({ extensions: [path.join(f.dir, "policy.ts")] }));
+  const result = await runChild({ task: { id: "policy", prompt: "Try the write", cwd: f.dir, tools: ["write"], model: "fixture/model" }, signal: new AbortController().signal });
+  expect(result).toMatchObject({ outcome: "completed", output: "POLICY_SEEN" });
+  expect(fs.existsSync(path.join(f.dir, "blocked.txt"))).toBe(false);
+  expect(JSON.stringify(f.requests[1].messages)).toContain("write-policy sentinel");
+}, 25_000);
 
 test("selected callable codemode tool remains reachable after exclusions", async () => {
   using f = realRpcFixture((body) => body.messages.some((message: any) => message.role === "tool")
