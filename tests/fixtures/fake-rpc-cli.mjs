@@ -43,6 +43,8 @@ function emitTask() {
   if (scenario === "partial-large") {
     send({ type: "message_start", message: { role: "assistant", content: [] } });
     for (let i = 0; i < 32; i++) send({ type: "message_update", usage, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "界🙂".repeat(1000) } });
+    // An ordered RPC marker lets the host interrupt only after consuming every delta.
+    send({ type: "tool_execution_start", toolCallId: "after-stream", toolName: "read" });
     return;
   }
   if (scenario === "activity" || scenario === "activity-hang") {
@@ -127,12 +129,18 @@ function emitTask() {
     return;
   }
   if (scenario === "detached-descendant" || scenario === "detached-complete") {
-    const detached = spawn("sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], { detached: true, stdio: "ignore" });
+    // Use a single TERM-resistant leaf: a shell loop can fork a new sleep
+    // after the cleanup snapshot and orphan it when the shell is killed.
+    const detached = spawn("sh", ["-c", "trap '' TERM; printf 'ready\\n'; exec sleep 60"], {
+      detached: true, stdio: ["ignore", "pipe", "ignore"],
+    });
     fs.writeFileSync("detached.pid", String(detached.pid));
-    if (scenario === "detached-complete") {
-      send({ type: "message_end", message: message("done") });
-      settle();
-    }
+    detached.stdout.once("data", () => {
+      if (scenario === "detached-complete") {
+        send({ type: "message_end", message: message("done") });
+        settle();
+      }
+    });
     return;
   }
   if (scenario === "slow") {

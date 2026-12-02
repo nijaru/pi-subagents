@@ -229,11 +229,13 @@ describe("public RPC child host", () => {
     const ready = Promise.withResolvers<void>();
     const controller = new AbortController();
     let settled = false;
-    const pending = run(task(tempDir(), { prompt: "SCENARIO=slow", startupTimeoutMs: 300 }), controller.signal,
+    const pending = run(task(tempDir(), { prompt: "SCENARIO=slow", startupTimeoutMs: 1_000 }), controller.signal,
       (data: ExecutionUpdate) => { updates.push(data); if (data.phase === "running") ready.resolve(); })
       .then((result) => { settled = true; return result; });
     try {
-      await ready.promise;
+      await Promise.race([ready.promise, pending.then((result) => {
+        throw new Error(`Child finished before running: ${result.outcome}: ${result.errorMessage}`);
+      })]);
       expect(updates.findLast((data) => data.phase === "running")?.deadline).toBeUndefined();
       const startup = updates.find((data) => data.deadline?.phase === "startup")!.deadline!;
       await Bun.sleep(Math.max(0, startup.expiresAt - Date.now()) + 50);
@@ -301,14 +303,23 @@ describe("public RPC child host", () => {
 
   test.each([["detached-descendant", "timed_out"], ["detached-complete", "completed"]] as const)("cleans detached work after %s", async (scenario, outcome) => {
     const dir = tempDir();
-    const result = await run(task(dir, { prompt: `SCENARIO=${scenario}`, executionTimeoutMs: 100 }));
-    expect(result.outcome).toBe(outcome);
-    const pid = Number(fs.readFileSync(path.join(dir, "detached.pid"), "utf8"));
+    const pidFile = path.join(dir, "detached.pid");
     try {
-      const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
-      expect(alive()).toBe(false);
-    } finally { try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } }
-  });
+      const result = await run(task(dir, { prompt: `SCENARIO=${scenario}`,
+        executionTimeoutMs: outcome === "timed_out" ? 1_000 : undefined }));
+      expect(result).toMatchObject({ outcome, cleanup: { status: "confirmed" } });
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    } finally {
+      if (fs.existsSync(pidFile)) {
+        const pid = Number(fs.readFileSync(pidFile, "utf8"));
+        if (Number.isSafeInteger(pid) && pid > 0) {
+          try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+        }
+      }
+    }
+  }, 25_000);
 
   test("surfaces process exits and startup failures as failures", async () => {
     const dir = tempDir();
@@ -484,9 +495,11 @@ test("drains buffered terminal records when the child exits immediately", async 
 });
 
 test("interrupted streams keep truthful byte counts beyond the retained buffer", async () => {
-  const result = await run(task(tempDir(), { prompt: "SCENARIO=partial-large", executionTimeoutMs: 200 }));
+  const controller = new AbortController();
+  const result = await run(task(tempDir(), { prompt: "SCENARIO=partial-large", executionTimeoutMs: 2_000 }),
+    controller.signal, (data: ExecutionUpdate) => { if (data.currentTool === "read") controller.abort(); });
   const total = Buffer.byteLength("界🙂".repeat(1000)) * 32;
-  expect(result.outcome).toBe("timed_out");
+  expect(result.outcome).toBe("cancelled");
   expect(result.outputTruncation).toMatchObject({ truncated: true, originalBytes: total });
   expect(result.outputTruncation?.retainedBytes).toBe(Buffer.byteLength(result.output!));
   expect(result.output).toContain(`of ${total} bytes`);
