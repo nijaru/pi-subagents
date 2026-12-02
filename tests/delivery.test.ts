@@ -139,12 +139,12 @@ describe("non-consuming readiness announcements", () => {
     await c.close();
   });
 
-  test.each(["aborted", "error", "signal"] as const)("never restarts a %s parent, even after a successful automatic retry", async (failure) => {
+  test.each(["aborted", "error", "signal"] as const)("disarms existing wakes on terminal %s", async (failure) => {
     const c = controlled();
     c.start();
     await c.finish(0);
     if (failure === "signal") c.ctx.signal = AbortSignal.abort();
-    expect(c.boundary(failure === "signal" ? "completed" : failure)).toBeUndefined();
+    expect(c.boundary(failure === "signal" ? "completed" : failure, [], failure === "error" ? "agent_before_settle" : "turn_end")).toBeUndefined();
     c.ctx.signal = new AbortController().signal;
     c.delivery.turnStarted();
     expect(c.boundary("completed", [], "agent_before_settle")).toBeUndefined();
@@ -161,15 +161,13 @@ describe("non-consuming readiness announcements", () => {
     await c.close();
   });
 
-  test.each(["error", "aborted"] as const)("an assistant %s disarms pending wakes without collecting reports", async (stopReason) => {
+  test("a failed turn leaves the wake armed and emits no notice until recovery", async () => {
     const c = controlled();
     const run = c.start();
     await c.finish(0);
-    c.delivery.ended({ type: "agent_end", messages: [assistant(stopReason)] }, c.ctx);
-    expect(c.boundary()).toBeUndefined();
-    c.delivery.ended({ type: "agent_end", messages: [assistant("stop")] }, c.ctx);
-    expect(c.boundary()).toBeUndefined();
-    expect(c.delivery.inbox().map((result) => result.id)).toEqual([run.id]);
+    expect(c.boundary("error")).toBeUndefined();
+    expect(c.children.hasPendingWake()).toBe(true);
+    expect(c.boundary()?.entries?.[0]).toMatchObject({ details: { handles: [run.handle] } });
     expect((await c.children.wait([run.id], 1))[0]!.output).toBe("PRIVATE_REPORT");
     await c.close();
   });

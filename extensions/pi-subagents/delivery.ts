@@ -1,4 +1,4 @@
-import type { AgentBeforeSettleEvent, AgentEndEvent, BoundaryResult, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, BoundaryResult, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { SessionChildren } from "./children.ts";
 
 function notice(handles: string[]) {
@@ -54,19 +54,15 @@ export class CompletionDelivery {
     return results;
   }
 
-  ended(event: AgentEndEvent, ctx: ExtensionContext): void {
-    this.bind(ctx);
-    const last = event.messages.findLast((message) => message.role === "assistant");
-    if (last?.role === "assistant" && (last.stopReason === "aborted" || last.stopReason === "error")) this.children.disarm();
-  }
-
   boundary(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext): BoundaryResult | undefined {
     if (this.closed) return;
     this.bind(ctx);
-    if (event.outcome !== "completed" || ctx.signal?.aborted) {
+    // Pi may retry an ordinary turn error. Only a final error or an abort revokes intent.
+    if (event.outcome === "aborted" || ctx.signal?.aborted || (event.type === "agent_before_settle" && event.outcome === "error")) {
       this.children.disarm();
       return;
     }
+    if (event.outcome !== "completed") return;
     // Consume intent, not the report. Even a dropped draft cannot loop.
     const handles = this.children.takeReadyWakes();
     if (!handles.length) return;

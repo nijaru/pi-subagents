@@ -98,7 +98,6 @@ export default function (pi: ExtensionAPI) {
     runtime.bind(ctx);
   });
   pi.on("before_agent_start", (_event, ctx) => runtime.delivery.started(ctx));
-  pi.on("agent_end", (event, ctx) => runtime.delivery.ended(event, ctx));
   pi.on("turn_start", () => runtime.delivery.turnStarted());
   pi.on("turn_end", (event, ctx) => runtime.delivery.boundary(event, ctx));
   pi.on("agent_before_settle", (event, ctx) => runtime.delivery.boundary(event, ctx));

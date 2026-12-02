@@ -49,7 +49,7 @@ By default, an unread completion requests a continuation once: at the next succe
 
 Notices contain handles, not reports, and never consume them. Use `wait` to retrieve reports after a notice. A completed `run`, `wait`, or `stop` marks its returned terminal reports collected locally; `status` does not. Collected reports become eligible for clearing or eviction. Collection does not confirm that a later tool-result transformation preserved the report, that it reached model context, or that the model read it. Unread results remain discoverable in the inbox even if a continuation was aborted or its notice was dropped.
 
-`/subagents disarm [id]` revokes one or all pending wakes without stopping children. An observed parent abort or error also disarms pending wakes. Pi does not report Escape pressed *after* the session is already idle; use the command to revoke a wake in that case. Disarming does not recall a turn that has already started. A result collected with `wait`, `run`, or `stop` does not trigger a wake, and the next top-level non-subagent tool result can still advertise any unread handles.
+`/subagents disarm [id]` revokes one or all pending wakes without stopping children. A parent abort or an error that ends the run also disarms pending wakes. Errors Pi retries successfully leave them armed. Pi does not report Escape pressed *after* the session is already idle; use the command to revoke a wake in that case. Disarming does not recall a turn that has already started. A result collected with `wait`, `run`, or `stop` does not trigger a wake, and the next top-level non-subagent tool result can still advertise any unread handles.
 
 `/subagents` lists retained children and unread results. `/subagents clear` drops completed, read handles.
 

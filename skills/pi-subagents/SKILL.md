@@ -24,7 +24,7 @@ Requires Pi 1.3.0+ from a Node/npm installation with the `pi` CLI and Node 22.19
 
 **status** inspects one handle or lists retained children without collecting reports. **stop** cancels a child and joins cleanup; safe to repeat. `status`, `wait`, `stop`, and `steer` also accept full UUIDs.
 
-An unread completion can continue the live parent once, including after it goes idle. Use `wait` after the handle notice to retrieve the report; the notice does not collect it. Wait immediately only when the result blocks further work. Use `wake: false` for manual collection. `/subagents disarm [id]` revokes pending wakes without stopping children; observed aborts and errors also disarm them. Disarmed or missed notices leave the report available through `wait`.
+An unread completion can continue the live parent once, including after it goes idle. Use `wait` after the handle notice to retrieve the report; the notice does not collect it. Wait immediately only when the result blocks further work. Use `wake: false` for manual collection. `/subagents disarm [id]` revokes pending wakes without stopping children; Parent aborts and errors that end the run also disarm them; successfully retried errors do not. Disarmed or missed notices leave the report available through `wait`.
 
 ## Tools and write ownership
 
