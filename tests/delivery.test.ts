@@ -137,7 +137,7 @@ describe("non-consuming readiness announcements", () => {
     const run = c.start();
     await c.finish(0);
     expect(c.boundary("error")).toBeUndefined();
-    expect(c.children.hasPendingWake()).toBe(true);
+    expect(c.children.hasReadyWake()).toBe(true);
     expect(c.boundary()?.entries?.[0]).toMatchObject({ details: { handles: [run.handle] } });
     expect((await c.children.wait([run.id], 1))[0]!.output).toBe("PRIVATE_REPORT");
     await c.close();
@@ -177,13 +177,13 @@ describe("non-consuming readiness announcements", () => {
   test("late completions batch into one idle wake without collecting the reports", async () => {
     const c = controlled();
     const runs = [c.start(), c.start()];
-    expect(c.children.hasPendingWake()).toBe(true);
+    expect(c.children.hasReadyWake()).toBe(false);
     expect(c.boundary()).toBeUndefined();
     c.delivery.settled(c.ctx);
     await Promise.all([c.finish(0), c.finish(1)]);
     await c.drain();
     expect(c.wakes).toEqual([runs.map((run) => run.handle!)]);
-    expect(c.children.hasPendingWake()).toBe(false);
+    expect(c.children.hasReadyWake()).toBe(false);
     expect(c.children.unreadCount()).toBe(2);
     c.delivery.settled(c.ctx);
     await c.drain();
@@ -193,13 +193,29 @@ describe("non-consuming readiness announcements", () => {
     await c.close();
   });
 
+  test.each(["disarm", "close"] as const)("an idle retry cannot dispatch after %s", async (action) => {
+    const c = controlled();
+    const run = c.start();
+    c.ctx.isIdle = () => false;
+    c.delivery.settled(c.ctx);
+    await c.finish(0);
+    await c.drain(); // The first attempt sees a busy host and schedules a retry.
+    if (action === "disarm") expect(c.children.disarm(run.handle)).toBe(1);
+    else c.delivery.close();
+    c.ctx.isIdle = () => true;
+    await Bun.sleep(150);
+    expect(c.wakes).toEqual([]);
+    expect(c.children.unreadCount()).toBe(1);
+    await c.close();
+  });
+
   test("explicit disarm and wake:false leave children running and reports retrievable", async () => {
     const c = controlled();
     const armed = c.start();
     const manual = c.start(false);
     c.delivery.settled(c.ctx);
     expect(c.children.disarm(armed.handle)).toBe(1);
-    expect(c.children.hasPendingWake()).toBe(false);
+    expect(c.children.hasReadyWake()).toBe(false);
     expect(c.executions.every((execution) => execution.cancelCalls === 0)).toBe(true);
     await Promise.all([c.finish(0), c.finish(1)]);
     await c.drain();

@@ -140,10 +140,16 @@ export function minimalChildResult(result: ChildResult): ChildResult {
 
 /** Throw rather than silently exceed a budget too small for the required fields. */
 export function boundChildResult(result: ChildResult, maxBytes: number): ChildResult {
-  let bounded = minimalChildResult(result);
-  if (!Number.isFinite(maxBytes) || jsonBytes(bounded) > maxBytes) {
+  const minimal = minimalChildResult(result);
+  if (!Number.isFinite(maxBytes) || jsonBytes(minimal) > maxBytes) {
     throw new RangeError("Child result budget cannot hold its minimal representation");
   }
+  return fitChildResult(result, minimal, maxBytes);
+}
+
+/** With no wire budget, apply only the field caps to size a fair share. */
+function fitChildResult(result: ChildResult, minimal: ChildResult, maxBytes?: number): ChildResult {
+  let bounded = minimal;
   const addCandidate = (key: keyof ChildResult, value: unknown): boolean => {
     if (value === undefined) return false;
     const next = { ...bounded, [key]: value } as ChildResult;
@@ -152,7 +158,7 @@ export function boundChildResult(result: ChildResult, maxBytes: number): ChildRe
       if (!next.omittedFields?.length) delete next.omittedFields;
     }
     if (key === "output") next.outputTruncation = truncationFor(result, value as string);
-    if (jsonBytes(next) > maxBytes) return false;
+    if (maxBytes !== undefined && jsonBytes(next) > maxBytes) return false;
     bounded = next;
     return true;
   };
@@ -161,7 +167,7 @@ export function boundChildResult(result: ChildResult, maxBytes: number): ChildRe
   const addText = (key: "output" | "prompt" | "stderr" | "errorMessage" | "model", value: string | undefined, cap: number, truncate: typeof truncateOutput = truncateOutput): void => {
     if (value === undefined) return;
     let low = 0;
-    let high = Math.min(cap, Buffer.byteLength(value, "utf8"));
+    let high = Math.min(cap, maxBytes ?? cap, Buffer.byteLength(value, "utf8"));
     const tryText = (budget: number) => {
       const text = truncate(value, budget);
       return key === "prompt" && value.length > 0 && text.length === 0 ? false : addCandidate(key, text);
@@ -215,13 +221,18 @@ export function boundDetails(details: SubagentDetails, maxBytes = MAX_OUTPUT_BYT
   }
   if (baseBytes === maxBytes || minimalResults.length === 0) return bounded;
   const minima = minimalResults.map(jsonBytes);
-  const candidates = details.results.map((result) => boundChildResult(result, maxBytes));
+  const available = maxBytes - baseBytes;
+  if (minimalResults.length === 1) {
+    bounded.results = [fitChildResult(details.results[0]!, minimalResults[0]!, minima[0]! + available)];
+    return bounded;
+  }
+  // Size each field-capped report once. Only reports that cannot fit their
+  // share need the more expensive wire-budget search.
+  const candidates = details.results.map((result, index) => fitChildResult(result, minimalResults[index]!));
   const needs = candidates.map((result, index) => Math.max(0, jsonBytes(result) - minima[index]!));
-  const allocations = allocateBudget(needs, maxBytes - baseBytes);
-  // Restoring context can remove more omission metadata than it adds text.
-  // Keep fully funded candidates instead of rebuilding them through that overhead.
+  const allocations = allocateBudget(needs, available);
   bounded.results = details.results.map((result, index) => allocations[index] === needs[index]
     ? candidates[index]!
-    : boundChildResult(result, minima[index]! + allocations[index]!));
+    : fitChildResult(result, minimalResults[index]!, minima[index]! + allocations[index]!));
   return bounded;
 }

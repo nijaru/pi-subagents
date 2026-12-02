@@ -127,6 +127,9 @@ class RpcExecution implements ChildExecution {
         if (this.lifecycle.phase !== "starting") this.stop(event.aborted ? { kind: "cancelled" } : { kind: "settled" });
         return;
     }
+    // Configured extensions can start unrelated model work before our prompt.
+    // Readiness and diagnostics above still apply; task observations do not.
+    if (this.lifecycle.phase === "starting") return;
     const previous = this.observations.activityKey;
     if (!this.observations.accept(event)) return;
     if (Date.now() - this.lastPublish >= 500) this.publish(RUNNING_PROGRESS_TEXT);

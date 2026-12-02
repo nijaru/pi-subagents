@@ -14,7 +14,7 @@ export class CompletionDelivery {
   private ctx?: ExtensionContext;
   private closed = false;
   private idle = false;
-  private scheduled?: ReturnType<typeof setImmediate>;
+  private cancelScheduled?: () => void;
 
   constructor(private readonly children: SessionChildren, private readonly wake: (message: ReturnType<typeof notice>) => void) {}
 
@@ -28,20 +28,44 @@ export class CompletionDelivery {
 
   changed(): void {
     this.refreshStatus();
+    this.schedule();
+  }
+
+  private schedule(retry = false): void {
     const ctx = this.ctx;
-    if (this.closed || this.scheduled || !this.idle || !ctx || (ctx.mode !== "tui" && ctx.mode !== "rpc") || !this.children.hasPendingWake()) return;
-    // Batch completions and let explicit joins or user commands claim them first.
-    this.scheduled = setImmediate(() => {
-      this.scheduled = undefined;
-      if (this.closed || !this.idle || !this.ctx?.isIdle()) return;
+    if (this.closed || this.cancelScheduled || !this.idle || !ctx || (ctx.mode !== "tui" && ctx.mode !== "rpc") || !this.children.hasReadyWake()) return;
+    const attempt = () => {
+      this.cancelScheduled = undefined;
+      if (this.closed || !this.idle) return;
+      if (!this.ctx?.isIdle()) {
+        // Manual compaction can hold the host busy without another agent boundary.
+        // Keep one unref'd retry only while a ready wake is still armed.
+        this.schedule(true);
+        return;
+      }
       const handles = this.children.takeReadyWakes();
       if (handles.length) this.wake(notice(handles));
-    });
+    };
+    if (retry) {
+      const timer = setTimeout(attempt, 100);
+      timer.unref();
+      this.cancelScheduled = () => clearTimeout(timer);
+    } else {
+      // Batch completions and let explicit joins or user commands claim them first.
+      const immediate = setImmediate(attempt);
+      this.cancelScheduled = () => clearImmediate(immediate);
+    }
+  }
+
+  private clearScheduled(): void {
+    this.cancelScheduled?.();
+    this.cancelScheduled = undefined;
   }
 
   started(ctx: ExtensionContext): void {
     this.bind(ctx);
     this.idle = false;
+    this.clearScheduled();
   }
 
   boundary(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext): BoundaryResult | undefined {
@@ -69,8 +93,7 @@ export class CompletionDelivery {
 
   close(): void {
     this.closed = true;
-    if (this.scheduled) clearImmediate(this.scheduled);
-    this.scheduled = undefined;
+    this.clearScheduled();
     try { this.ctx?.ui?.setStatus("subagents", undefined); } catch { /* Host may already be gone. */ }
   }
 }

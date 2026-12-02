@@ -90,8 +90,11 @@ export class SessionChildren {
     return [...this.children.values()].filter((child) => this.availableReport(child)).length;
   }
 
-  hasPendingWake(): boolean {
-    return !this.closed && [...this.children.values()].some((child) => child.wake && !child.collected);
+  hasReadyWake(): boolean {
+    if (!this.closed) for (const child of this.children.values()) {
+      if (child.wake && this.availableReport(child)) return true;
+    }
+    return false;
   }
 
   takeReadyWakes(): string[] {

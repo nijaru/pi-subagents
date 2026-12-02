@@ -224,6 +224,32 @@ export default (pi: any) => pi.on("session_shutdown", async () => { await delay(
   }
 }, 30_000);
 
+test("configured startup output and usage do not become part of the task report", async () => {
+  using f = realRpcFixture((body) => ({
+    content: JSON.stringify(body.messages).includes("TASK_QUERY") ? "TASK_REPORT" : "BOOT_REPORT",
+  }));
+  const extension = path.join(f.dir, "boot.ts");
+  fs.writeFileSync(extension, `import { setTimeout as delay } from "node:timers/promises";
+export default (pi: any) => {
+  let bootSettled = false;
+  pi.on("agent_settled", () => { bootSettled = true; });
+  pi.on("session_start", async () => {
+    pi.sendUserMessage("BOOT_QUERY");
+    const deadline = Date.now() + 5000;
+    while (!bootSettled && Date.now() < deadline) await delay(20);
+    if (!bootSettled) throw new Error("Boot turn did not settle");
+  });
+};`);
+  fs.writeFileSync(path.join(f.dir, "settings.json"), JSON.stringify({ extensions: [extension] }));
+  const result = await runChild({
+    task: { id: "boot-output", cwd: f.dir, tools: [], model: "fixture/model", fullConfig: true, prompt: "TASK_QUERY", executionTimeoutMs: 10_000 },
+  });
+
+  expect(f.requests).toHaveLength(2);
+  expect(JSON.stringify(f.requests[0].messages)).toContain("BOOT_QUERY");
+  expect(result).toMatchObject({ outcome: "completed", output: "TASK_REPORT", usage: { turns: 1, input: 17 } });
+}, 30_000);
+
 test("requesting a built-in write preserves configured write-policy hooks", async () => {
   using f = realRpcFixture((body) => body.messages.some((message: any) => message.role === "tool")
     ? { content: "POLICY_SEEN" }
