@@ -46,10 +46,10 @@ export default function (pi: ExtensionAPI) {
     // usage out of band. Use a non-context session entry when no result can carry it.
     const persistUsage = () => children.persistPendingUsage((usage) => pi.appendEntry("subagent-usage", usage));
     const children = new SessionChildren(new RpcChildSupervisor(), () => {
-      delivery.refreshStatus();
+      delivery.changed();
       if (ctx?.isIdle()) persistUsage();
     });
-    const delivery = new CompletionDelivery(children);
+    const delivery = new CompletionDelivery(children, (message) => pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" }));
     return {
       children, delivery, persistUsage,
       bind(context: ExtensionContext) {
@@ -59,6 +59,11 @@ export default function (pi: ExtensionAPI) {
     };
   };
   let runtime = createRuntime();
+  pi.events.on("nijaru:continuation:disarm", () => { runtime.children.disarm(); });
+  pi.events.on("nijaru:continuation:pending", (data) => {
+    const query = data as { markPending?: () => void } | undefined;
+    if (typeof query?.markPending === "function" && runtime.children.hasPendingWake()) query.markPending();
+  });
   // Use the host's usage channel, including for failed tool results. Charging
   // snapshots or notices would duplicate costs on repeated wait/status calls.
   pi.on("tool_result", (event): ToolResultEventResult | undefined => {
@@ -92,16 +97,20 @@ export default function (pi: ExtensionAPI) {
     runtime = createRuntime();
     runtime.bind(ctx);
   });
-  // agent_start also fires for retries/boundary continuations. Rearm notices
-  // only for a new external run, or a dropped notice can cause a restart loop.
   pi.on("before_agent_start", (_event, ctx) => runtime.delivery.started(ctx));
   pi.on("agent_end", (event, ctx) => runtime.delivery.ended(event, ctx));
   pi.on("turn_start", () => runtime.delivery.turnStarted());
   pi.on("turn_end", (event, ctx) => runtime.delivery.boundary(event, ctx));
   pi.on("agent_before_settle", (event, ctx) => runtime.delivery.boundary(event, ctx));
-  pi.on("agent_settled", (_event, ctx) => {
-    runtime.delivery.settled(ctx);
+  pi.on("agent_settled", (event, ctx) => {
+    runtime.delivery.settled(ctx, event.aborted);
     if (!runtime.children.isClosed) runtime.persistUsage();
+  });
+  pi.on("session_tree", () => { runtime.children.disarm(); });
+  pi.on("session_compact", () => runtime.delivery.changed());
+  pi.on("session_compact_failed", (event) => {
+    if (event.aborted) runtime.children.disarm();
+    else runtime.delivery.changed();
   });
 
   pi.registerTool({
@@ -116,11 +125,11 @@ export default function (pi: ExtensionAPI) {
     promptGuidelines: [
       "Give subagent tasks relevant evidence, scope, constraints, expected output and checks. Prefer direct work for routine or tightly coupled tasks; the parent owns integration and verification. Use short labels to distinguish parallel tasks; control children by handles, not labels.",
       "Request subagent mutation tools explicitly. Concurrent writers, including parent and child, need separate worktrees; tool allowlists and subprocesses are not sandboxes.",
-      "Spawn independent subagent tasks before waiting. Use subagent wait with handles when blocked; it wakes when any selected child finishes. Completion notices announce handles, not reports: collect them with wait. Do not poll or relaunch when a join expires.",
+      "Spawn independent subagent tasks before waiting. An uncollected completion resumes a live parent once by default, so let it finish rather than polling. Use wait when its result blocks immediate work and to retrieve reports after a notice. Do not relaunch when a join expires.",
       "Cancelling subagent wait leaves children running; stop cancels them. Use steer for active work and resume for a stopped conversation with a new handle. Handle resume defaults to the original cwd; tools/model/effort/trust use normal launch rules.",
       "Subagent execution deadlines are off unless executionTimeoutMs or PI_SUBAGENT_TIMEOUT_MS is set. Startup and join/wait budgets are separate. On failure or timeout, inspect output, timing and saved history before recovery; silence or deadline expiry is not a cause diagnosis. Resume is not rollback or permission to replay mutations.",
       "Read subagent state.outcome independently of cleanup.status. Unconfirmed cleanup remains a tool error and reserves resources, even if the task completed; reconcile process/workspace state rather than rerunning completed work. Successful output lists completed answers newest-first; earlier answers may add findings but may be superseded by corrections.",
-      "Subagent sessions are saved locally by default and may contain sensitive prompts/tool results; persist:false opts out. Completion notices never wake an idle parent.",
+      "Subagent sessions are saved locally by default and may contain sensitive prompts/tool results; persist:false opts out.",
     ],
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       if (!Check(SubagentParamsSchema, params)) {
@@ -172,10 +181,10 @@ export default function (pi: ExtensionAPI) {
       const model = params.model?.trim() ?? parentModel;
       // A different model uses its own Pi defaults, not a potentially expensive or unsupported parent effort.
       const thinking = params.thinking ?? (model === parentModel ? ctx.thinkingLevel : undefined);
-      // A completed join reads the result; only unread results are eligible
-      // for automatic delivery at an active parent boundary; never wake an idle parent.
+      const wake = params.wake !== false;
+      const completion = wake ? "An unread completion can resume this live session once." : "Automatic continuation is disabled; collect the report with wait.";
       const run = owner.start({
-        prompt: params.prompt, label: params.label?.trim(), tools, cwd,
+        prompt: params.prompt, label: params.label?.trim(), tools, cwd, wake,
         model, thinking, strictThinking: params.thinking !== undefined,
         executionTimeoutMs: params.executionTimeoutMs,
         startupTimeoutMs: params.startupTimeoutMs,
@@ -187,7 +196,7 @@ export default function (pi: ExtensionAPI) {
       });
       if (!foreground) {
         const snapshot = owner.get(run.id);
-        return answer("spawn", [snapshot], ([view]) => `Started child ${view!.handle}${view!.label ? ` (${view!.label})` : ""}. Completion is announced at an active boundary or on a later tool result; idle parents are not woken. Continue non-overlapping work; use wait when its result blocks finishing your task, or status/stop with this handle.${view!.sessionFile ? `\nSession: ${view!.sessionFile}` : ""}`);
+        return answer("spawn", [snapshot], ([view]) => `Started child ${view!.handle}${view!.label ? ` (${view!.label})` : ""}. ${completion} Continue non-overlapping work, or use wait if the result blocks immediate progress.${view!.sessionFile ? `\nSession: ${view!.sessionFile}` : ""}`);
       }
       // Presentation stops at the foreground join, even when execution continues.
       const timer = onUpdate ? setInterval(() => {
@@ -197,7 +206,7 @@ export default function (pi: ExtensionAPI) {
         const budget = params.joinTimeoutMs ?? foregroundBudgetMs();
         const result = await owner.join(run.id, budget, signal);
         if (isRunning(result)) {
-          return answer("run", [result], ([view]) => `${summary(view!)}\nStill running after ${formatElapsed(budget)}; it continues as background work. Completion is announced at an active boundary or on a later tool result; idle parents are not woken. Use wait when its result blocks finishing your task, or status/stop with this handle.`);
+          return answer("run", [result], ([view]) => `${summary(view!)}\nStill running after ${formatElapsed(budget)}; it continues as background work. ${completion} Use wait if the result blocks immediate progress.`);
         }
         return outcome("run", [result]);
       } finally {
@@ -210,16 +219,25 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("subagents", {
-    description: "List retained child agents, or clear completed read handles",
+    description: "List children, clear read handles, or disarm completion wakes",
     async handler(args, ctx) {
-      const action = args.trim().toLowerCase();
-      if (action === "clear") {
+      const [action = "", id, ...extra] = args.trim().toLowerCase().split(/\s+/);
+      if (action === "disarm" && extra.length === 0) {
+        try {
+          const count = runtime.children.disarm(id);
+          ctx.ui.notify(`Disarmed ${count} child wake${count === 1 ? "" : "s"}. Children keep running.`, "info");
+        } catch (error) {
+          ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+        }
+        return;
+      }
+      if (action === "clear" && id === undefined) {
         const removed = runtime.children.pruneCollected();
         ctx.ui.notify(`Cleared ${removed} read child handle${removed === 1 ? "" : "s"}.`, "info");
         return;
       }
       if (action !== "") {
-        ctx.ui.notify("Usage: /subagents [clear]", "info");
+        ctx.ui.notify("Usage: /subagents [clear | disarm [id]]", "info");
         return;
       }
       const results = runtime.children.list();

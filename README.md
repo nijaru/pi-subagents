@@ -45,11 +45,11 @@ Task prompts are wrapped in a `Task:` envelope and steering messages in a `Steer
 
 ## Completion delivery
 
-Unread completions request a handle announcement and continuation at the next successful active boundary. The next top-level non-subagent tool result also advertises unread handles. Each child gets at most one boundary announcement attempt per parent run; a later extension may discard the draft. An idle parent is never woken.
+By default, an unread completion requests a continuation once: at the next successful active boundary, or by starting a turn if the TUI or RPC parent is idle. Completions that arrive together share a notice. Use `wake: false` on `spawn` or `run` for manual collection. Print mode does not stay alive waiting for children.
 
 Notices contain handles, not reports, and never consume them. Use `wait` to retrieve reports after a notice. A completed `run`, `wait`, or `stop` marks its returned terminal reports collected locally; `status` does not. Collected reports become eligible for clearing or eviction. Collection does not confirm that a later tool-result transformation preserved the report, that it reached model context, or that the model read it. Unread results remain discoverable in the inbox even if a continuation was aborted or its notice was dropped.
 
-An assistant error, an unsuccessful boundary, or an observed abort suppresses boundary announcements for the rest of that parent run, even if an automatic retry later succeeds. Explicit retrieval and inbox advertisements remain available. A new parent run rearms announcement attempts. The no-idle-wake policy is deliberate: Pi can trigger an idle turn, but does not expose a reliable late idle-abort signal to revoke that work safely.
+`/subagents disarm [id]` revokes one or all pending wakes without stopping children. An observed parent abort or error also disarms pending wakes. Pi does not report Escape pressed *after* the session is already idle; use the command to revoke a wake in that case. Disarming does not recall a turn that has already started. A result collected with `wait`, `run`, or `stop` does not trigger a wake, and the next top-level non-subagent tool result can still advertise any unread handles.
 
 `/subagents` lists retained children and unread results. `/subagents clear` drops completed, read handles.
 
@@ -168,6 +168,10 @@ RPC preserves the normal Pi CLI runtime while supporting steering and session co
 - **0.0.13**: replace the custom SDK child bootstrap with Pi's public RPC protocol. Add `steer`, persisted/resumable child sessions (`persist`, `resume`), and opt-in `trustProject`. Remove `jiti`, private Pi imports, and the custom fd-3 child protocol. Add an active-tool probe so missing tools fail before prompting. Wrap prompts and steering to prevent RPC command expansion, exclude all unselected tools from nested calls, preserve orderly child shutdown hooks, ignore oversized `agent_end` history, retain the latest partial report, and expose persisted session paths in model-facing text. Notices announce handles without consuming reports. Persisted sessions have exclusive ownership, startup operations share one deadline, and children inherit the ordinary process environment.
 
 ## Migration
+
+### Unreleased
+
+- Background child completions can now resume an idle live parent by default. Set `wake: false` to preserve manual collection without an automatic continuation.
 
 ### 0.0.22
 

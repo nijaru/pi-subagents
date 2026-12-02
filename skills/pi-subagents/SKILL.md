@@ -24,7 +24,7 @@ Requires Pi 1.3.0+ from a Node/npm installation with the `pi` CLI and Node 22.19
 
 **status** inspects one handle or lists retained children without collecting reports. **stop** cancels a child and joins cleanup; safe to repeat. `status`, `wait`, `stop`, and `steer` also accept full UUIDs.
 
-Unread completions announce handles at successful active boundaries and on later top-level non-subagent tool results. Notices never contain or collect reports; retrieve them with `wait`. Idle parents are never woken. Boundary announcements are attempted once per child per parent run and suppressed after an error or abort, even if a retry succeeds. Do not rely on an extra turn to collect work.
+An unread completion can continue the live parent once, including after it goes idle. Use `wait` after the handle notice to retrieve the report; the notice does not collect it. Wait immediately only when the result blocks further work. Use `wake: false` for manual collection. `/subagents disarm [id]` revokes pending wakes without stopping children; observed aborts and errors also disarm them. Disarmed or missed notices leave the report available through `wait`.
 
 ## Tools and write ownership
 

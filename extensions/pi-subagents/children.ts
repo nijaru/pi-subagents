@@ -4,12 +4,13 @@ import { MAX_CONCURRENCY, MAX_DIAGNOSTIC_BYTES, MAX_RETAINED_RUNS } from "./limi
 import type { ChildExecution, ChildSupervisor, ChildTask, ExecutionReport, ExecutionSnapshot } from "./execution.ts";
 import { addUsage, emptyUsage, type ChildResult, type UsageRecord } from "./types.ts";
 
-export type StartChild = Omit<ChildTask, "id"> & { emit?: (result: ChildResult, progress: string) => void };
+export type StartChild = Omit<ChildTask, "id"> & { wake?: boolean; emit?: (result: ChildResult, progress: string) => void };
 interface RetainedChild {
   readonly task: ChildTask;
   readonly handle: string;
   execution: { status: "active"; owner: ChildExecution } | { status: "finished"; report: ExecutionReport };
   collected: boolean;
+  wake: boolean;
   joins: number;
 }
 
@@ -36,12 +37,12 @@ export class SessionChildren {
       if (!oldest) throw new Error("Retained child results are unread, running, or cleanup-unconfirmed. Read completed results with wait before starting more children.");
       this.children.delete(oldest.task.id);
     }
-    const { emit, ...input } = options;
+    const { emit, wake = true, ...input } = options;
     const task: ChildTask = Object.freeze({ ...input, id: randomUUID(), tools: Object.freeze([...input.tools]),
       excludeTools: input.excludeTools ? Object.freeze([...input.excludeTools]) : undefined });
     // create is effect-free; reserve before start can spawn, publish, or call extensions.
     const owner = this.supervisor.create(task);
-    const child: RetainedChild = { task, handle: `sa-${this.nextHandle++}`, execution: { status: "active", owner }, collected: false, joins: 0 };
+    const child: RetainedChild = { task, handle: `sa-${this.nextHandle++}`, execution: { status: "active", owner }, collected: false, wake, joins: 0 };
     this.children.set(task.id, child);
     void owner.done.then((report) => {
       child.execution = { status: "finished", report: structuredClone(report) };
@@ -84,9 +85,42 @@ export class SessionChildren {
   get(id: string): ChildResult { return this.project(this.lookup(id)); }
   list(): ChildResult[] { return [...this.children.values()].map((child) => this.project(child)); }
 
+  private availableReport(child: RetainedChild): boolean {
+    return child.execution.status === "finished" && !child.collected && child.joins === 0;
+  }
+
   unread(): ChildResult[] {
     if (this.closed) return [];
-    return [...this.children.values()].filter((child) => child.execution.status === "finished" && !child.collected && child.joins === 0).map((child) => this.project(child));
+    return [...this.children.values()].filter((child) => this.availableReport(child)).map((child) => this.project(child));
+  }
+
+  unreadCount(): number {
+    if (this.closed) return 0;
+    return [...this.children.values()].filter((child) => this.availableReport(child)).length;
+  }
+
+  hasPendingWake(): boolean {
+    return !this.closed && [...this.children.values()].some((child) => child.wake && !child.collected);
+  }
+
+  takeReadyWakes(): string[] {
+    const handles: string[] = [];
+    if (!this.closed) for (const child of this.children.values()) {
+      if (!child.wake || !this.availableReport(child)) continue;
+      child.wake = false;
+      handles.push(child.handle);
+    }
+    return handles;
+  }
+
+  disarm(id?: string): number {
+    let count = 0;
+    for (const child of id === undefined ? this.children.values() : [this.lookup(id)]) {
+      if (!child.wake || child.collected) continue;
+      child.wake = false;
+      count++;
+    }
+    return count;
   }
 
   takePendingUsage(): UsageRecord | undefined {

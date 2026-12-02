@@ -17,10 +17,12 @@ function host() {
   let tool: any;
   const commands = new Map<string, any>();
   const handlers = new Map<string, any>();
+  const bus = new Map<string, (data?: unknown) => void>();
   const notifications: string[] = [];
   const entries: { customType: string; data: unknown }[] = [];
   const activity = { idle: false };
   extension({
+    events: { on(name: string, handler: (data?: unknown) => void) { bus.set(name, handler); } },
     appendEntry(customType: string, data: unknown) { entries.push({ customType, data }); },
     registerTool(value: any) { tool = value; },
     registerMessageRenderer() {},
@@ -41,7 +43,7 @@ function host() {
     sessionManager: { getBranch: () => [], getSessionFile: (): string | undefined => undefined }, ui: { notify: (message: string) => notifications.push(message) },
   };
   const instance = {
-    tool, cwd, commands, notifications, context, handlers, entries, activity,
+    tool, cwd, commands, notifications, context, handlers, entries, activity, bus,
     execute: (params: any, signal?: AbortSignal) => tool.execute("call", params, signal, undefined, context),
   };
   hosts.push(instance);
@@ -258,8 +260,28 @@ describe("RPC-backed subagent tool", () => {
       h.handlers.get("agent_start")?.({}, h.context);
       expect(boundary()).toBeUndefined();
       h.handlers.get("before_agent_start")?.({}, h.context);
-      expect(boundary()?.continue).toBe(true);
+      expect(boundary()).toBeUndefined();
     } finally { await h.execute({ command: "stop", id }); }
+  });
+
+  test("shared wake events report and disarm only armed children", async () => {
+    const h = host();
+    const start = (wake?: boolean) => h.execute({ command: "spawn", prompt: "SCENARIO=steer", tools: [], wake });
+    const armed = (await start()).details.results[0].handle;
+    const manual = (await start(false)).details.results[0].handle;
+    const pending = () => {
+      let marked = false;
+      h.bus.get("nijaru:continuation:pending")!({ markPending: () => { marked = true; } });
+      return marked;
+    };
+    try {
+      expect(pending()).toBe(true);
+      h.bus.get("nijaru:continuation:disarm")!();
+      expect(pending()).toBe(false);
+      expect((await h.execute({ command: "status", id: armed })).details.results[0].state.status).toBe("running");
+    } finally {
+      await Promise.all([armed, manual].map((id) => h.execute({ command: "stop", id })));
+    }
   });
 
   test("relative resumes use the parent cwd and cannot target its active session", async () => {
@@ -318,11 +340,13 @@ describe("RPC-backed subagent tool", () => {
     expect(listed).toContain("1 retained");
     expect(listed).not.toContain("unread");
     expect(listed).not.toContain("inbox");
-    for (const alias of ["status", "prune"]) expect(run(alias)).toBe("Usage: /subagents [clear]");
+    for (const alias of ["status", "prune"]) expect(run(alias)).toBe("Usage: /subagents [clear | disarm [id]]");
     expect(run("clear")).toContain("Cleared 1 read child handle");
     const running = await h.execute({ command: "spawn", prompt: "SCENARIO=steer", tools: [] });
     try {
       expect(run("")).toContain(running.details.results[0].handle);
+      expect(run(`disarm ${running.details.results[0].handle}`)).toBe("Disarmed 1 child wake. Children keep running.");
+      expect(run("disarm")).toBe("Disarmed 0 child wakes. Children keep running.");
     } finally {
       await h.execute({ command: "stop", id: running.details.results[0].handle });
     }

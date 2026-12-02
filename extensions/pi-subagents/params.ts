@@ -30,6 +30,7 @@ export const SubagentParamsSchema = Type.Object({
   executionTimeoutMs: Type.Optional(Type.Integer({ description: "run/spawn: optional execution cutoff after task submission, 1–7200000 milliseconds. Off unless set here or by PI_SUBAGENT_TIMEOUT_MS. Startup and join budgets are separate." })),
   startupTimeoutMs: Type.Optional(Type.Integer({ description: "run/spawn: process/configuration/tool readiness budget, 1–300000 milliseconds; defaults to PI_SUBAGENT_STARTUP_TIMEOUT_MS (30000)." })),
   joinTimeoutMs: Type.Optional(Type.Integer({ description: "run: foreground join budget, 1–600000 milliseconds; defaults to PI_SUBAGENT_FOREGROUND_MS (60000). Expiry returns a running handle, not a task failure." })),
+  wake: Type.Optional(Type.Boolean({ description: "run/spawn: continue the parent once when an uncollected child finishes; defaults to true. Set false for work you will collect manually." })),
   persist: Type.Optional(Type.Boolean({ description: "run/spawn: save the conversation for recovery; default true. May contain sensitive prompts/tool results. false disables retention. Mutually exclusive with resume." })),
   resume: Type.Optional(Type.String({ description: "run/spawn: stopped child's handle or saved session path, at most 4096 characters. Creates a new handle; old report stays readable. Handle resume defaults to original cwd. Tools/model/effort/trust use normal launch rules. Mutually exclusive with persist." })),
   trustProject: Type.Optional(Type.Boolean({ description: "run/spawn: one-shot --approve so child project resources can load without an RPC trust prompt; default false. Parent trust is not inherited." })),
@@ -134,7 +135,7 @@ export function validateCommand(params: SubagentParams): asserts params is Subag
     if (params.model !== undefined && !params.model.trim()) throw new Error("Model must not be blank.");
     if (params.cwd !== undefined && !params.cwd.trim()) throw new Error("Working directory must not be blank.");
   } else {
-    if (params.prompt !== undefined || params.label !== undefined || params.tools !== undefined || params.model !== undefined || params.thinking !== undefined || params.cwd !== undefined || params.executionTimeoutMs !== undefined || params.startupTimeoutMs !== undefined || params.joinTimeoutMs !== undefined || params.persist !== undefined || params.resume !== undefined || params.trustProject !== undefined) throw new Error(`${params.command} does not accept child creation or join options.`);
+    if (params.prompt !== undefined || params.label !== undefined || params.tools !== undefined || params.model !== undefined || params.thinking !== undefined || params.cwd !== undefined || params.executionTimeoutMs !== undefined || params.startupTimeoutMs !== undefined || params.joinTimeoutMs !== undefined || params.persist !== undefined || params.resume !== undefined || params.trustProject !== undefined || params.wake !== undefined) throw new Error(`${params.command} does not accept child creation or join options.`);
     if (params.command === "wait") {
       if (params.id !== undefined || !params.ids?.length) throw new Error('wait requires ids: ["<child-id>", ...], not id.');
       if (params.message !== undefined) throw new Error("message is only accepted by steer.");

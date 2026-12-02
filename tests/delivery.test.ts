@@ -23,16 +23,19 @@ function assistant(stopReason: AssistantMessage["stopReason"]): AssistantMessage
 function controlled() {
   const fixture = controlledSupervisor();
   const statuses: (string | undefined)[] = [];
+  const wakes: string[][] = [];
   let delivery: CompletionDelivery;
-  const children = new SessionChildren(fixture.supervisor, () => delivery.refreshStatus());
+  const children = new SessionChildren(fixture.supervisor, () => delivery.changed());
   const ctx = {
+    mode: "rpc",
+    isIdle: () => true,
     signal: new AbortController().signal,
     ui: { setStatus: (_key: string, value: string | undefined) => statuses.push(value) },
   } as unknown as ExtensionContext;
-  delivery = new CompletionDelivery(children);
+  delivery = new CompletionDelivery(children, (message) => wakes.push(message.details.handles));
   delivery.started(ctx);
   delivery.turnStarted();
-  const start = () => children.start({ prompt: "PRIVATE_PROMPT", tools: ["read"], cwd: "/PRIVATE_WORKSPACE" });
+  const start = (wake = true) => children.start({ prompt: "PRIVATE_PROMPT", tools: ["read"], cwd: "/PRIVATE_WORKSPACE", wake });
   const boundary = (
     outcome: AgentActivityOutcome = "completed",
     entries: SessionBoundaryDraft[] = [],
@@ -53,7 +56,8 @@ function controlled() {
     await execution.done;
   };
   const close = async () => { delivery.close(); await children.close(); };
-  return { ...fixture, children, delivery, statuses, ctx, start, boundary, finish, close };
+  const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+  return { ...fixture, children, delivery, statuses, wakes, ctx, start, boundary, finish, close, drain };
 }
 
 describe("non-consuming readiness announcements", () => {
@@ -114,6 +118,8 @@ describe("non-consuming readiness announcements", () => {
     expect(c.delivery.inbox()).toEqual([]);
     c.delivery.settled(c.ctx);
     expect(c.statuses.at(-1)).toBeUndefined();
+    await c.drain();
+    expect(c.wakes).toEqual([]);
     await c.close();
   });
 
@@ -144,13 +150,18 @@ describe("non-consuming readiness announcements", () => {
     expect(c.boundary("completed", [], "agent_before_settle")).toBeUndefined();
     c.delivery.settled(c.ctx);
     expect(c.statuses.at(-1)).toBe("1 unread child result");
+    await c.drain();
+    expect(c.wakes).toEqual([]);
     c.delivery.started(c.ctx);
     c.delivery.turnStarted();
+    expect(c.boundary()).toBeUndefined();
+    c.start();
+    await c.finish(1);
     expect(c.boundary()?.continue).toBe(true);
     await c.close();
   });
 
-  test.each(["error", "aborted"] as const)("an assistant %s latches suppression until the next external run", async (stopReason) => {
+  test.each(["error", "aborted"] as const)("an assistant %s disarms pending wakes without collecting reports", async (stopReason) => {
     const c = controlled();
     const run = c.start();
     await c.finish(0);
@@ -163,7 +174,7 @@ describe("non-consuming readiness announcements", () => {
     await c.close();
   });
 
-  test("a dropped draft cannot loop or consume a report; only the next run can retry", async () => {
+  test("a dropped draft cannot cause a second wake or consume a report", async () => {
     const c = controlled();
     const run = c.start();
     await c.finish(0);
@@ -178,7 +189,7 @@ describe("non-consuming readiness announcements", () => {
     expect(c.delivery.inbox()[0]?.id).toBe(run.id);
     c.delivery.started(c.ctx);
     c.delivery.turnStarted();
-    expect(c.boundary()?.continue).toBe(true);
+    expect(c.boundary()).toBeUndefined();
     expect((await c.children.wait([run.id], 1))[0]!.output).toBe("PRIVATE_REPORT");
     expect(c.boundary()).toBeUndefined();
     await c.close();
@@ -197,21 +208,55 @@ describe("non-consuming readiness announcements", () => {
     await c.close();
   });
 
-  test("late completions only update idle status; the next active run discovers their unread handles", async () => {
+  test("late completions batch into one idle wake without collecting the reports", async () => {
     const c = controlled();
-    const run = c.start();
+    const runs = [c.start(), c.start()];
+    expect(c.children.hasPendingWake()).toBe(true);
     expect(c.boundary()).toBeUndefined();
     c.delivery.settled(c.ctx);
-    c.ctx.signal = undefined;
-    await c.finish(0);
-    expect(c.statuses).toEqual([undefined, "1 unread child result"]);
-    expect(c.children.unread().map((result) => result.id)).toEqual([run.id]);
+    await Promise.all([c.finish(0), c.finish(1)]);
+    await c.drain();
+    expect(c.wakes).toEqual([runs.map((run) => run.handle!)]);
+    expect(c.children.hasPendingWake()).toBe(false);
+    expect(c.children.unreadCount()).toBe(2);
+    c.delivery.settled(c.ctx);
+    await c.drain();
+    expect(c.wakes).toHaveLength(1);
     expect(c.children.pruneCollected()).toBe(0);
-    c.ctx.signal = new AbortController().signal;
+    expect((await c.children.wait(runs.map((run) => run.id), 1)).map((run) => run.output)).toEqual(["PRIVATE_REPORT", "PRIVATE_REPORT"]);
+    await c.close();
+  });
+
+  test("explicit disarm and wake:false leave children running and reports retrievable", async () => {
+    const c = controlled();
+    const armed = c.start();
+    const manual = c.start(false);
+    c.delivery.settled(c.ctx);
+    expect(c.children.disarm(armed.handle)).toBe(1);
+    expect(c.children.hasPendingWake()).toBe(false);
+    expect(c.executions.every((execution) => execution.cancelCalls === 0)).toBe(true);
+    await Promise.all([c.finish(0), c.finish(1)]);
+    await c.drain();
+    expect(c.wakes).toEqual([]);
+    expect(c.boundary()).toBeUndefined();
+    expect((await c.children.wait([armed.id, manual.id], 1)).map((run) => run.output)).toEqual(["PRIVATE_REPORT", "PRIVATE_REPORT"]);
+    await c.close();
+  });
+
+  test("a failed, aborted or closed parent cannot wake from a late completion", async () => {
+    const c = controlled();
+    c.start();
+    c.delivery.settled(c.ctx, true);
+    await c.finish(0);
+    await c.drain();
+    expect(c.wakes).toEqual([]);
     c.delivery.started(c.ctx);
-    c.delivery.turnStarted();
-    expect(c.boundary()?.entries?.[0]).toMatchObject({ details: { handles: [run.handle] } });
-    expect((await c.children.wait([run.id], 1))[0]!.output).toBe("PRIVATE_REPORT");
+    c.start();
+    c.delivery.settled(c.ctx);
+    await c.finish(1);
+    c.delivery.close();
+    await c.drain();
+    expect(c.wakes).toEqual([]);
     await c.close();
   });
 
