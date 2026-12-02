@@ -21,7 +21,7 @@ export const SubagentParamsSchema = Type.Object({
   thinking: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string",
     description: "run/spawn: reasoning effort. Omitted inherits parent effort for the same model; another model uses its own defaults. Use the model default unless a specific level is needed.",
   })),
-  cwd: Type.Optional(Type.String({ description: "run/spawn: child working directory, relative to parent cwd; at most 4096 characters. Required for bash/edit/write; select a separate Git worktree." })),
+  cwd: Type.Optional(Type.String({ description: "run/spawn: child working directory, relative to the parent cwd; at most 4096 characters. Concurrent writers need separate worktrees." })),
   id: Type.Optional(Type.String({ description: "status/stop/steer: child handle (sa-N) or full UUID, at most 128 characters. Omit for status to list retained children." })),
   message: Type.Optional(Type.String({ description: "steer: instruction delivered after the child's current assistant turn/tool calls; at most 100 KiB UTF-8. Queue acceptance does not prove delivery. Cancellation stops waiting, not the child; do not resend blindly." })),
   ids: Type.Optional(Type.Array(Type.String(), {

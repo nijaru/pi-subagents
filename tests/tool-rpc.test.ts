@@ -4,7 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import extension from "../extensions/pi-subagents/index.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createWorktrees } from "./fixtures/worktrees.ts";
 
 const directories: string[] = [];
 const hosts: any[] = [];
@@ -101,47 +100,6 @@ describe("RPC-backed subagent tool", () => {
     expect((await h.execute({ command: "status" })).details.results).toEqual([]);
     expect(fs.existsSync(path.join(h.cwd, ".fake-rpc-capture.json"))).toBe(false);
   });
-
-  test("requires a separate worktree for coding but permits same-checkout review", async () => {
-    const h = host();
-    const { parent } = createWorktrees(tempDir());
-    h.context.cwd = parent;
-    const start = { command: "run", prompt: "check", tools: ["bash"] };
-    await expect(h.execute(start)).rejects.toThrow("require cwd in a separate Git worktree");
-    const blocked = await h.execute({ ...start, cwd: parent });
-    expect(blocked.details.results[0].errorMessage).toContain("separate from the parent's worktree");
-    expect(fs.existsSync(path.join(parent, ".fake-rpc-capture.json"))).toBe(false);
-    const review = await h.execute({ ...start, tools: ["read"] });
-    expect(review.details.results[0].state.outcome).toBe("completed");
-  });
-
-  test("two parent registries cannot launch writers in different directories of the same worktree", async () => {
-    const first = host();
-    const second = host();
-    const { parent, child } = createWorktrees(tempDir());
-    first.context.cwd = second.context.cwd = parent;
-    const subdir = path.join(child, "src");
-    fs.mkdirSync(subdir);
-    process.env.GIT_DIR = path.join(parent, ".git");
-    process.env.GIT_WORK_TREE = parent;
-    const spawned = await first.execute({ command: "spawn", cwd: child, tools: ["bash"], prompt: "SCENARIO=slow" });
-    const id = spawned.details.results[0].handle;
-    try {
-      const marker = path.join(child, ".fake-rpc-prompt");
-      const deadline = Date.now() + 10_000;
-      while (!fs.existsSync(marker) && Date.now() < deadline) await Bun.sleep(20);
-      expect(fs.existsSync(marker)).toBe(true);
-      const capture = JSON.parse(fs.readFileSync(path.join(child, ".fake-rpc-capture.json"), "utf8"));
-      expect(capture.cwd).toBe(fs.realpathSync(child));
-      expect(capture.gitDir).toBeUndefined();
-      expect(capture.gitWorkTree).toBeUndefined();
-      const blocked = await second.execute({ command: "run", cwd: subdir, tools: ["bash"], prompt: "try busy worktree" });
-      expect(blocked.details.results[0].errorMessage).toContain("is already owned");
-      expect(fs.existsSync(path.join(subdir, ".fake-rpc-capture.json"))).toBe(false);
-    } finally { await first.execute({ command: "stop", id }); }
-    const later = await second.execute({ command: "run", cwd: subdir, tools: ["bash"], prompt: "worktree released" });
-    expect(later.details.results[0].state.outcome).toBe("completed");
-  }, 25_000);
 
   test("invalid resource limits cannot launch children or reserve admission", async () => {
     const h = host();

@@ -7,7 +7,6 @@ import { cleanupChild, spawnDeathWatchdog, waitForWatchdogReady, type DeathWatch
 import { emptyUsage } from "./types.ts";
 import { PROBE_CUSTOM_TYPE, PROBE_DEADLINE_ENV, PROBE_TOKEN_ENV, PROBE_TOOLS_ENV, type ProbeReport } from "./probe-protocol.ts";
 import { acquireSession, getRpcInvocation } from "./launch.ts";
-import { acquireWriteWorktree, clearGitWorktreeEnvironment, resolveWriteWorktree } from "./worktree.ts";
 import { ChildRpc, type ChildEvent } from "./rpc.ts";
 import { ChildObservations } from "./observations.ts";
 import { prepareChild } from "./startup.ts";
@@ -45,7 +44,7 @@ class RpcExecution implements ChildExecution {
   private rpc?: ChildRpc;
   private watchdog?: DeathWatchdog;
   private readonly stopped = new AbortController();
-  private readonly releases: (() => void)[] = [];
+  private releaseSession?: () => void;
   private timer?: ReturnType<typeof setTimeout>;
   private onUpdate?: (progress?: string) => void;
   private started = false;
@@ -190,19 +189,10 @@ class RpcExecution implements ChildExecution {
     try {
       if (this.lifecycle.phase !== "stopping") {
         const budget = this.task.executionTimeoutMs ?? processTimeoutMs();
-        this.arm("startup", this.facts.startedAt, this.startupBudget);
-        this.publish(RUNNING_PROGRESS_TEXT);
-        if (!this.stillStarting()) return;
-        if (this.task.writeParentCwd !== undefined) {
-          const worktree = await resolveWriteWorktree(this.task.writeParentCwd, this.task.cwd, this.stopped.signal);
-          if (!this.stillStarting()) return;
-          this.releases.push(acquireWriteWorktree(worktree, this.task.id));
-        }
         const invocation = getRpcInvocation(this.task);
         this.facts.sessionFile = invocation.sessionFile;
-        if (invocation.sessionFile) this.releases.push(acquireSession(invocation.sessionFile, this.task.id));
+        if (invocation.sessionFile) this.releaseSession = acquireSession(invocation.sessionFile, this.task.id);
         const env = childEnvironment(this.task.id, this.task.cwd);
-        if (this.task.writeParentCwd !== undefined) clearGitWorktreeEnvironment(env);
         env[PROBE_TOKEN_ENV] = this.token;
         env[PROBE_TOOLS_ENV] = JSON.stringify(this.task.tools);
         env[PROBE_DEADLINE_ENV] = String(this.facts.startedAt + this.startupBudget);
@@ -213,6 +203,8 @@ class RpcExecution implements ChildExecution {
           // Buffered terminal stdout outranks an unexpected-exit diagnosis.
           void this.drain().then(() => this.fail(new Error(`Child RPC exited before completion (code=${code ?? "null"} signal=${signal ?? "null"}).`)));
         });
+        this.arm("startup", this.facts.startedAt, this.startupBudget);
+        this.publish(RUNNING_PROGRESS_TEXT);
         if (invocation.protectOnParentDeath) {
           const guard = this.runtime.watchdog(child, invocation.command);
           if (guard) {
@@ -243,14 +235,12 @@ class RpcExecution implements ChildExecution {
           cleanupError = cleanup.error ?? (cleanup.leaderExited ? undefined : "Child process exit could not be confirmed after cleanup.");
         } catch (error) { cleanupError = `Child process cleanup failed: ${error instanceof Error ? error.message : error}`; }
       }
-      if (!cleanupError) for (const release of this.releases.reverse()) {
-        try { release(); }
-        catch (error) { cleanupError ??= `Child ownership release failed: ${error instanceof Error ? error.message : error}`; }
+      if (!cleanupError) {
+        try { this.releaseSession?.(); } catch (error) { cleanupError = `Session ownership release failed: ${error instanceof Error ? error.message : error}`; }
       }
-      this.releases.length = 0;
       const outcome = this.observations.outcome(end);
       // Resource uncertainty does not change the task outcome or its answer.
-      // Admission and all leases remain held if process cleanup could not be confirmed.
+      // Admission and the session lease remain held by the unconfirmed disposition.
       const report: ExecutionReport = {
         ...this.facts, ...this.observations.snapshot(outcome.outcome === "completed" ? "reports" : "history"),
         stderr: this.rpc?.diagnostics ?? "", ...outcome, finishedAt: Date.now(),
@@ -262,7 +252,7 @@ class RpcExecution implements ChildExecution {
       this.completion.resolve(structuredClone(report));
       this.publish();
       this.onUpdate = undefined;
-      this.rpc = undefined; this.child = undefined; this.watchdog = undefined;
+      this.rpc = undefined; this.child = undefined; this.watchdog = undefined; this.releaseSession = undefined;
     }
   }
 

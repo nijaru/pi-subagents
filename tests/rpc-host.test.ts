@@ -9,8 +9,6 @@ import { MAX_STDERR_BYTES } from "../extensions/pi-subagents/limits.ts";
 import { runChild, type ExecutionUpdate, type ExecutionControl } from "./fixtures/run-child.ts";
 import type { ChildTask } from "../extensions/pi-subagents/execution.ts";
 import { RpcChildSupervisor } from "../extensions/pi-subagents/supervisor.ts";
-import { resolveWriteWorktree } from "../extensions/pi-subagents/worktree.ts";
-import { createWorktrees } from "./fixtures/worktrees.ts";
 
 const directories: string[] = [];
 function tempDir(): string {
@@ -531,29 +529,6 @@ test.each([
   // Only this test injected uncertainty after independently confirming cleanup.
   fs.unlinkSync(`${session}.subagent-lock`);
   expect((await run(task(dir, { resume: session }))).outcome).toBe("completed");
-});
-
-test("uncertain cleanup keeps a write lease even when the task was completed", async () => {
-  const { parent, child } = createWorktrees(tempDir());
-  const spec = task(child, { tools: ["write"], writeParentCwd: parent });
-  const worktree = await resolveWriteWorktree(parent, child);
-  const lock = path.join(worktree.gitDir, "pi-subagent-write.lock");
-  const report = await runChild({ task: spec }, {
-    spawn, watchdog: spawnDeathWatchdog,
-    async cleanup(...args) {
-      expect(fs.existsSync(lock)).toBe(true);
-      const actual = await cleanupChild(...args);
-      expect(actual).toEqual({ leaderExited: true });
-      return { ...actual, error: "Injected cleanup uncertainty after real cleanup" };
-    },
-  });
-  expect(report).toMatchObject({ outcome: "completed", cleanup: { status: "unconfirmed" } });
-  expect(fs.existsSync(lock)).toBe(true);
-  const next = await run(spec);
-  expect(next).toMatchObject({ outcome: "failed", errorKind: "startup", errorMessage: expect.stringContaining("is already owned") });
-  // The test injected uncertainty only after checking that the processes exited.
-  fs.unlinkSync(lock);
-  expect((await run(spec)).outcome).toBe("completed");
 });
 
 test("session ownership spans orderly shutdown and is released before returning", async () => {

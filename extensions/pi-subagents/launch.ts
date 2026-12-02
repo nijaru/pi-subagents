@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir } from "@earendil-works/pi-coding-agent";
 import type { ChildTask } from "./execution.ts";
 import { childProfile } from "./launch-profile.ts";
-import { acquireLease } from "./lease.ts";
 
 export function findOnPath(name: string): string | undefined {
   for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -102,5 +101,20 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
  * that the old child is gone. Ordinary Pi sessions do not honor this lock.
  */
 export function acquireSession(file: string, runId: string): () => void {
-  return acquireLease(`${canonicalSession(file)}.subagent-lock`, runId, `Child session ${file}`);
+  const lock = `${canonicalSession(file)}.subagent-lock`;
+  let fd: number;
+  try { fd = fs.openSync(lock, "wx", 0o600); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    throw new Error(`Child session is already owned: ${file}. Lock: ${lock}. If its parent crashed, verify the old child has stopped before removing the lock.`);
+  }
+  try { fs.writeFileSync(fd, JSON.stringify({ parentPid: process.pid, runId })); }
+  catch (error) { fs.unlinkSync(lock); throw error; }
+  finally { fs.closeSync(fd); }
+  let released = false;
+  return () => {
+    if (released) return;
+    fs.unlinkSync(lock);
+    released = true;
+  };
 }
