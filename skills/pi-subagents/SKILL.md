@@ -31,7 +31,7 @@ Omitted `tools` selects active built-in `read`, `grep`, `find`, and `ls`. Reques
 
 Configured children verify their tools and block unselected nested calls. Selecting codemode does not grant omitted tools. Runtime-only parent tools, providers, and permissions are not inherited. Children are leaves; `subagent` cannot be delegated. Tool allowlists are not sandboxes.
 
-Give concurrent writers separate worktrees through `cwd`, including parent-versus-child writers. Processes share the selected workspace; the extension does not arbitrate write ownership. Do not duplicate delegated work.
+Prepare a separate Git worktree and pass its `cwd` for `bash`, `edit`, or `write`. A subdirectory of the parent checkout is not separate. The extension rejects a second writer into a leased checkout, including from another Pi parent. For same-checkout reviews use built-in read tools. The lease does not constrain shell paths, ordinary Pi sessions, or custom tool effects; use separate worktrees for all concurrent writers.
 
 `model` is an exact `provider/model-id`, defaulting to the parent's model. Omitted `thinking` inherits parent effort for the same model; a different model uses its Pi defaults. Explicit unsupported effort fails before prompting. Startup sets and verifies the requested configuration; reports show effective effort.
 

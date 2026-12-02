@@ -31,7 +31,7 @@ Every child gets a short session-scoped handle (`sa-<n>`). `wait`, `status`, `st
 ```
 
 ```json
-{"command":"spawn","prompt":"Implement the parser regression test. Own only tests/parser.test.ts and run it.","tools":["read","edit","bash"],"persist":true}
+{"command":"spawn","prompt":"Implement the parser regression test. Own only tests/parser.test.ts and run it.","tools":["read","edit","bash"],"cwd":"../parser-tests-worktree","persist":true}
 {"command":"wait","ids":["sa-4821"]}
 ```
 
@@ -103,7 +103,15 @@ Explicit tools must be active or callable in the parent. Lean children use the C
 
 `model` is an exact `provider/model-id`; otherwise the parent's model is inherited. `thinking` selects a reasoning effort supported by that model. An explicit unsupported level fails before prompting. A different model uses its own Pi defaults when `thinking` is omitted.
 
-`cwd` defaults to the parent cwd, except handle-based resume uses the child's original cwd. A fresh child starts a new conversation; the prompt must carry scope, evidence, constraints, expected output, and checks. Parent history, runtime-only tools, and permission-hook state are not copied.
+For read-only launches, `cwd` defaults to the parent's directory. A fresh child starts a new conversation; the prompt must carry scope, evidence, constraints, expected output, and checks. Parent history, runtime-only tools, and permission-hook state are not copied.
+
+### Write worktrees
+
+A child using `bash`, `edit`, or `write` requires Git and a separate checkout passed as `cwd` (or the original checkout when resuming by handle). A different directory inside the parent's checkout does not count. Prepare the checkout before delegation; the extension doesn't create or remove worktrees. Use built-in read tools for reviews in the parent's checkout.
+
+The child holds an exclusive `pi-subagent-write.lock` in its Git worktree's administrative directory from before launch through confirmed cleanup. Different subdirectories or symlink aliases share the lock; other linked worktrees can run concurrently. Another Pi parent using the extension cannot launch a writer into the locked worktree. A crash or unconfirmed cleanup leaves the lock in place: verify the old child has stopped before removing it. Children don't inherit Git environment overrides that would redirect commands to the parent's checkout.
+
+This is cooperative ownership, not confinement. It doesn't stop an ordinary shell or Pi session opening the checkout, constrain absolute paths or shell commands, or classify effects of custom tools. Give any worker that can mutate files a separate worktree.
 
 ## Limits
 
@@ -168,6 +176,7 @@ RPC preserves the normal Pi CLI runtime while supporting steering and session co
 
 ### Unreleased
 
+- `bash`, `edit`, and `write` now require a separate Git checkout. Pass `cwd` explicitly for a fresh coding child. A write lease prevents concurrent subagents from using the same checkout, even across parent sessions.
 - Read-only children with built-in tools now skip ambient extensions and MCP. Mutation and custom tools still load configured hooks. Use `fullConfig: true` for a review that needs configured extensions. Child conversations are now in memory by default; set `persist: true` to save one.
 - Child usage remains in reports; it is no longer copied into the parent ledger. Unread handles are available via `status` and `/subagents`, not unrelated tool results.
 - Background child completions can now resume an idle live parent by default. Set `wake: false` to preserve manual collection without an automatic continuation.

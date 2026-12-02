@@ -3,6 +3,7 @@ import { canonicalSession } from "./launch.ts";
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { childProfile } from "./launch-profile.ts";
+import { needsWriteWorktree } from "./worktree.ts";
 import { Check, Errors } from "typebox/value";
 import { SessionChildren } from "./children.ts";
 import { RpcChildSupervisor } from "./supervisor.ts";
@@ -61,7 +62,7 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: "Use run for a fresh-context result or spawn for independent work alongside useful local work.",
     promptGuidelines: [
       "Give subagent tasks relevant evidence, scope, constraints, expected output and checks. Prefer direct work for routine or tightly coupled tasks; the parent owns integration and verification. Use short labels to distinguish parallel tasks; control children by handles, not labels.",
-      "Request subagent mutation tools explicitly. Concurrent writers, including parent and child, need separate worktrees; tool allowlists and subprocesses are not sandboxes.",
+      "Request bash/edit/write only when needed. Prepare a separate Git worktree and pass its cwd for those tools. For read-only work in the current checkout use read/grep/find/ls. Tool allowlists and worktree ownership are not sandboxes.",
       "Spawn independent subagent tasks before waiting. An uncollected completion resumes a live parent once by default, so let it finish rather than polling. Use wait when its result blocks immediate work and to retrieve reports after a notice. Do not relaunch when a join expires.",
       "Cancelling wait leaves children running; stop cancels them. Use persist:true only if the task needs a saved conversation for recovery.",
       "Startup, execution and join budgets are separate. A failed or timed-out mutating run may already have changed files. Check state.outcome and cleanup.status before deciding whether to retry.",
@@ -98,7 +99,11 @@ export default function (pi: ExtensionAPI) {
       const { configured } = childProfile({ tools, fullConfig: params.fullConfig, trustProject: params.trustProject });
       const excludeTools = configured ? excludedChildTools(tools, [...new Set([...activeTools, ...callableTools, ...pi.getAllTools().map((tool) => tool.name)])]) : undefined;
       const retained = params.resume !== undefined && /^sa-\d+$/.test(params.resume) ? owner.resumeTarget(params.resume) : undefined;
-      const cwd = resolveCwd(ctx.cwd || process.cwd(), params.cwd ?? retained?.cwd);
+      const parentCwd = ctx.cwd || process.cwd();
+      const childCwd = params.cwd ?? retained?.cwd;
+      const writes = needsWriteWorktree(tools);
+      if (writes && childCwd === undefined) throw new Error("Children using bash, edit, or write require cwd in a separate Git worktree. Prepare a worktree, or use built-in read tools.");
+      const cwd = resolveCwd(parentCwd, childCwd);
       const resume = retained?.sessionFile ?? (params.resume === undefined ? undefined : path.resolve(ctx.cwd, params.resume));
       const parentSession = ctx.sessionManager.getSessionFile();
       if (resume && parentSession && canonicalSession(resume) === canonicalSession(parentSession)) {
@@ -120,6 +125,7 @@ export default function (pi: ExtensionAPI) {
       const completion = wake ? "An unread completion can resume this live session once." : "Automatic continuation is disabled; collect the report with wait.";
       const run = owner.start({
         prompt: params.prompt, label: params.label?.trim(), tools, cwd, wake,
+        writeParentCwd: writes ? parentCwd : undefined,
         model, thinking, strictThinking: params.thinking !== undefined,
         executionTimeoutMs: params.executionTimeoutMs,
         startupTimeoutMs: params.startupTimeoutMs,

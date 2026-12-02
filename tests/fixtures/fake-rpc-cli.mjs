@@ -15,7 +15,7 @@ if (startupName === "config-drift") { model = "previous/model"; thinking = "high
 const separator = model.indexOf("/");
 let provider = separator > 0 ? model.slice(0, separator) : "fixture";
 let modelId = separator > 0 ? model.slice(separator + 1) : model;
-fs.writeFileSync(".fake-rpc-capture.json", JSON.stringify({ args, cwd: process.cwd(), model, thinking }));
+fs.writeFileSync(".fake-rpc-capture.json", JSON.stringify({ args, cwd: process.cwd(), model, thinking, gitDir: process.env.GIT_DIR, gitWorkTree: process.env.GIT_WORK_TREE }));
 
 const usage = { input: 2, output: 3, cacheRead: 4, cacheWrite: 5, totalTokens: 9, cost: { input: 0.1, output: 0.2, cacheRead: 0.3, cacheWrite: 0.4, total: 1 } };
 const message = (text, stopReason = "stop") => ({

@@ -8,6 +8,8 @@ export interface ChildTask {
   readonly label?: string;
   readonly cwd: string;
   readonly tools: readonly string[];
+  /** Present for tool requests that require exclusive write access to a Git worktree. */
+  readonly writeParentCwd?: string;
   readonly model?: string;
   readonly thinking?: ModelThinkingLevel;
   readonly strictThinking?: boolean;
