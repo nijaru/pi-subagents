@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { ToolExecutionComponent, initTheme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { visibleWidth, type TUI } from "@earendil-works/pi-tui";
 import extension from "../extensions/pi-subagents/index.ts";
-import { renderChildResult, stripTerminalControls } from "../extensions/pi-subagents/render.ts";
-import { childReports, childStatus } from "../extensions/pi-subagents/reports.ts";
+import { childListText, renderChildResult, stripTerminalControls } from "../extensions/pi-subagents/render.ts";
+import { childReports, childStatus, childStatuses } from "../extensions/pi-subagents/reports.ts";
 import { childResponse } from "../extensions/pi-subagents/response.ts";
 import { emptyUsage, type ChildResult, type SubagentDetails } from "../extensions/pi-subagents/types.ts";
 
@@ -28,6 +28,20 @@ test("Pi's tool row shows handle and outcome and expands the same bounded report
   expect(full).toContain("descendant still alive");
   expect(full).toContain("retained answer");
   expect(full).toContain("Do not rerun solely because of cleanup");
+});
+
+test("compact status and the child list identify the unread handle", () => {
+  const results: ChildResult[] = [
+    { ...child, cleanup: { status: "confirmed" }, unread: true },
+    { ...child, id: "child-2", handle: "sa-4822", cleanup: { status: "confirmed" } },
+  ];
+  const status = childResponse("status", results, childStatuses);
+  const compact = renderChildResult(status, { expanded: false }).render(80).join("\n");
+  for (const text of [compact, childListText(results)]) {
+    expect(text).toContain("sa-4821 [completed] · unread");
+    expect(text).toContain("sa-4822 [completed] · parser review");
+    expect(text.match(/unread/g)).toHaveLength(1);
+  }
 });
 
 test("legacy results fall back to safe, width-bounded text", () => {

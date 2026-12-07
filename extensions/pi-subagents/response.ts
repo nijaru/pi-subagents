@@ -9,7 +9,7 @@ export function childResponse(
   results: ChildResult[],
   format: (view: ChildResult[]) => string,
   waitExpired?: boolean,
-): AgentToolResult<SubagentDetails> {
+) {
   const source = { command, results, ...(waitExpired === undefined ? {} : { waitExpired }) };
   const project = (budget: number) => {
     const details = boundDetails(source, budget);
@@ -35,5 +35,5 @@ export function childResponse(
     // resources remain an error for every command, without changing task state.
     isError: results.some((result) => result.cleanup?.status === "unconfirmed"
       || ((command === "run" || command === "wait") && failed(result))),
-  };
+  } satisfies AgentToolResult<SubagentDetails>;
 }

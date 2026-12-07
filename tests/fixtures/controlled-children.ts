@@ -6,7 +6,10 @@ import type {
   ExecutionReport,
   ExecutionSnapshot,
 } from "../../extensions/pi-subagents/execution.ts";
-import { emptyUsage } from "../../extensions/pi-subagents/types.ts";
+import { emptyUsage, type ChildResult } from "../../extensions/pi-subagents/types.ts";
+
+export const presentAll = (reports: ChildResult[]) => ({ value: reports, delivered: reports });
+export const presentOne = (reports: ChildResult[]) => ({ value: reports[0]!, delivered: reports });
 
 interface Controls {
   finishOnCancel?: boolean;

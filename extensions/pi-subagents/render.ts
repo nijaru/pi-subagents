@@ -19,7 +19,7 @@ function summary(child: ChildResult): string {
   const name = oneLine(child.handle ?? child.id.slice(0, 8));
   const state = child.state.status === "running" ? child.phase ?? "running" : child.state.outcome;
   const cleanup = child.cleanup?.status === "unconfirmed" ? " · cleanup unconfirmed" : "";
-  return `${name} [${state}]${child.label ? ` · ${oneLine(child.label)}` : ""}${cleanup}`;
+  return `${name} [${state}]${child.unread ? " · unread" : ""}${child.label ? ` · ${oneLine(child.label)}` : ""}${cleanup}`;
 }
 
 export function childListText(results: readonly ChildResult[]): string {

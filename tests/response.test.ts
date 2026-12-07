@@ -29,6 +29,22 @@ test("optional recovery paths cannot crowd primary causes out of a full failure 
   }
 });
 
+test("a full batch keeps answer text even when optional diagnostics would fill the budget", () => {
+  const results = Array.from({ length: 32 }, (_, index): ChildResult => ({
+    id: `00000000-0000-0000-0000-${String(index).padStart(12, "0")}`, handle: `sa-${index + 1}`,
+    label: `task ${index}`, prompt: "p".repeat(256), tools: ["read"], cwd: "/workspace",
+    model: "fixture/model", thinking: "high", state: { status: "terminal", outcome: "completed", finishedAt: 3 },
+    output: `answer ${index}: ` + "😀".repeat(1024), stderr: "d".repeat(1024),
+    cleanup: { status: "confirmed" }, startedAt: 1, taskFinishedAt: 2, usage: emptyUsage(),
+  }));
+  const response = childResponse("wait", results, childReports);
+  expect(jsonBytes(response.details)).toBeLessThanOrEqual(51200);
+  for (const [index, result] of response.details.results.entries()) {
+    expect(result.output).toStartWith(`answer ${index}: `);
+    expect(response.content[0]!.text).toContain(result.output!);
+  }
+});
+
 test("a full status list keeps every unread handle and a valid collection call", () => {
   const results = Array.from({ length: 32 }, (_, index): ChildResult => ({
     id: `child-${index}`, handle: `sa-${index + 1}`, unread: true,

@@ -85,7 +85,7 @@ export function cleanupSummary(result: ChildResult): string {
 
 /** Failure causes precede partial output so bounds cannot hide why the child stopped. */
 export function resultText(result: ChildResult): string {
-  if (!failed(result)) return result.output || "(no output)";
+  if (!failed(result)) return result.output || (result.outputTruncation?.truncated ? "(answer omitted from this response)" : "(no output)");
   const cause = result.errorMessage || result.stderr || "Child did not complete.";
   // A generic wrapper cause must not hide the child's own diagnostic.
   const detail = /no terminal assistant output|did not complete/i.test(cause) && result.stderr.trim()

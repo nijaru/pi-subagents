@@ -5,6 +5,8 @@ import type { ChildExecution, ChildSupervisor, ChildTask, ExecutionReport, Execu
 import type { ChildResult } from "./types.ts";
 
 export type StartChild = Omit<ChildTask, "id"> & { wake?: boolean };
+type Present<T> = (reports: ChildResult[]) => { value: T; delivered: readonly ChildResult[] };
+
 interface RetainedChild {
   readonly task: ChildTask;
   readonly handle: string;
@@ -146,8 +148,21 @@ export class SessionChildren {
     return this.project(child);
   }
 
+  /** A formatter may omit answer text or throw; neither is a collection receipt. */
+  private collect<T>(children: RetainedChild[], present: Present<T>): T {
+    const { value, delivered } = present(children.map((child) => this.project(child)));
+    const byId = new Map(delivered.map((result) => [result.id, result]));
+    for (const child of children) {
+      const result = byId.get(child.task.id);
+      if (child.execution.status !== "finished" || result?.state.status !== "terminal") continue;
+      if (child.execution.report.output && !result.output) continue;
+      child.collected = true;
+    }
+    return value;
+  }
+
   /** A foreground join owns cancellation; ordinary wait never cancels executions. */
-  async join(id: string, timeoutMs: number, signal?: AbortSignal): Promise<ChildResult> {
+  async join<T>(id: string, timeoutMs: number, present: Present<T>, signal?: AbortSignal): Promise<T> {
     const child = this.lookup(id);
     child.joins++;
     let cancelled = false;
@@ -162,8 +177,7 @@ export class SessionChildren {
       await this.until(() => cancelled || child.execution.status === "finished", timeoutMs);
       // Cancellation owns cleanup, even when the foreground budget expires.
       if (cancelled) await this.until(() => child.execution.status === "finished");
-      if (child.execution.status === "finished") child.collected = true;
-      return this.project(child);
+      return this.collect([child], present);
     } finally {
       signal?.removeEventListener("abort", abort);
       child.joins--;
@@ -171,27 +185,24 @@ export class SessionChildren {
     }
   }
 
-  async stop(id: string): Promise<ChildResult> {
+  async stop<T>(id: string, present: Present<T>): Promise<T> {
     const child = this.lookup(id);
     child.joins++;
     try {
       if (child.execution.status === "active") child.execution.owner.cancel();
       await this.until(() => child.execution.status === "finished");
-      child.collected = true;
-      return this.project(child);
+      return this.collect([child], present);
     } finally { child.joins--; this.announce(); }
   }
 
-  async wait(ids: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<ChildResult[]> {
+  async wait<T>(ids: readonly string[], timeoutMs: number, present: Present<T>, signal?: AbortSignal): Promise<T> {
     if (!ids.length) throw new Error("wait requires at least one child id.");
     const selected = [...new Set(ids.map((id) => this.lookup(id)))];
     for (const child of selected) child.joins++;
     try {
       await this.until(() => selected.some((child) => child.execution.status === "finished"), timeoutMs, signal);
       if (signal?.aborted) throw new Error("Wait cancelled; use stop to cancel children.");
-      const results = selected.map((child) => this.project(child));
-      for (const child of selected) if (child.execution.status === "finished") child.collected = true;
-      return results;
+      return this.collect(selected, present);
     } finally { for (const child of selected) child.joins--; this.announce(); }
   }
 

@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import { SessionChildren, type StartChild } from "../extensions/pi-subagents/children.ts";
 import { MAX_DIAGNOSTIC_BYTES, MAX_RETAINED_RUNS } from "../extensions/pi-subagents/limits.ts";
+import { boundDetails, jsonBytes, minimalChildResult } from "../extensions/pi-subagents/bounds.ts";
 import type { ChildResult } from "../extensions/pi-subagents/types.ts";
-import { controlledSupervisor } from "./fixtures/controlled-children.ts";
+import { controlledSupervisor, presentAll, presentOne } from "./fixtures/controlled-children.ts";
 
 function controlled(controls?: Parameters<typeof controlledSupervisor>[0]) {
   const fixture = controlledSupervisor(controls);
@@ -87,7 +88,7 @@ describe("session ownership through detached results", () => {
     await Promise.all(c.executions.map((execution) => execution.done));
     for (const source of sourceReports) source.cleanup.status = "confirmed";
     expect(c.children.unread()).toHaveLength(4);
-    const reports = await c.children.wait(runs.map((run) => run.id), 1);
+    const reports = await c.children.wait(runs.map((run) => run.id), 1, presentAll);
     reports.forEach((report, index) => {
       expect(report).toMatchObject({
         state: { status: "terminal", outcome: outcomes[index] }, sessionFile: `/sessions/child-${index}.jsonl`,
@@ -152,7 +153,7 @@ describe("session ownership through detached results", () => {
       cleanup: { status: "confirmed" }, state: { status: "terminal", outcome: "completed", finishedAt: 3 },
     });
     corrupt(c.children.unread()[0]!);
-    corrupt((await c.children.wait([run.id], 1))[0]!);
+    corrupt((await c.children.wait([run.id], 1, presentAll))[0]!);
     expect(c.children.get(run.id)).toEqual(terminal);
     await c.children.close();
   });
@@ -162,7 +163,7 @@ describe("session ownership through detached results", () => {
     const run = c.start({ prompt: "😀".repeat(MAX_DIAGNOSTIC_BYTES) });
     c.executions[0]!.finish();
     await c.executions[0]!.done;
-    for (const result of [run, c.children.get(run.id), ...(await c.children.wait([run.id], 1))]) {
+    for (const result of [run, c.children.get(run.id), ...(await c.children.wait([run.id], 1, presentAll))]) {
       for (const field of ["controller", "control", "promise", "execution", "collected", "stdout", "exitCode"]) {
         expect(Object.hasOwn(result, field)).toBe(false);
       }
@@ -179,7 +180,7 @@ describe("session ownership through detached results", () => {
     const c = controlled({ finishOnCancel: false });
     const run = c.start();
     c.executions[0]!.facts.usage.input = 5;
-    const stopping = c.children.stop(run.id);
+    const stopping = c.children.stop(run.id, presentOne);
     let settled = false;
     void stopping.then(() => { settled = true; });
     await Promise.resolve();
@@ -192,7 +193,7 @@ describe("session ownership through detached results", () => {
     expect(c.notices).toEqual([]);
     expect(c.children.unread()).toEqual([]);
     corrupt(first);
-    expect(await c.children.stop(run.id)).toMatchObject({ tools: ["read"], state: { outcome: "cancelled" }, usage: { input: 5 } });
+    expect(await c.children.stop(run.id, presentOne)).toMatchObject({ tools: ["read"], state: { outcome: "cancelled" }, usage: { input: 5 } });
     await c.children.close();
   });
 
@@ -201,7 +202,7 @@ describe("session ownership through detached results", () => {
     const run = c.start({ persist: true });
     c.executions[0]!.facts.sessionFile = "/sessions/stopped.jsonl";
     expect(() => c.children.resumeTarget(run.id)).toThrow("still running");
-    const stopping = c.children.stop(run.id);
+    const stopping = c.children.stop(run.id, presentOne);
     expect(() => c.children.resumeTarget(run.handle!)).toThrow("still running");
     c.executions[0]!.finish({ outcome: "cancelled", stopReason: "aborted" });
     await stopping;
@@ -246,10 +247,10 @@ describe("join, collection, and retention contracts", () => {
     const run = c.start();
     const controller = new AbortController();
     for (let index = 0; index < 20; index++) {
-      expect((await c.children.wait([run.id], 1, controller.signal))[0]!.state.status).toBe("running");
+      expect((await c.children.wait([run.id], 1, presentAll, controller.signal))[0]!.state.status).toBe("running");
     }
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
-    const waiting = c.children.wait([run.id], 10000, controller.signal);
+    const waiting = c.children.wait([run.id], 10000, presentAll, controller.signal);
     controller.abort();
     await expect(waiting).rejects.toThrow("Wait cancelled");
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
@@ -259,7 +260,7 @@ describe("join, collection, and retention contracts", () => {
     await c.executions[0]!.done;
     expect(c.children.unread().map((result) => result.id)).toEqual([run.id]);
     expect(c.children.pruneCollected()).toBe(0);
-    expect((await c.children.wait([run.id], 1))[0]!.output).toBe("done");
+    expect((await c.children.wait([run.id], 1, presentAll))[0]!.output).toBe("done");
     expect(c.children.pruneCollected()).toBe(1);
     await c.children.close();
   });
@@ -267,10 +268,10 @@ describe("join, collection, and retention contracts", () => {
   test("foreground join cancellation stops the execution, but an expired foreground budget merely detaches", async () => {
     const c = controlled();
     const run = c.start();
-    expect((await c.children.join(run.id, 1)).state.status).toBe("running");
+    expect((await c.children.join(run.id, 1, presentOne)).state.status).toBe("running");
     expect(c.executions[0]!.cancelCalls).toBe(0);
     const controller = new AbortController();
-    const joining = c.children.join(run.id, 10000, controller.signal);
+    const joining = c.children.join(run.id, 10000, presentOne, controller.signal);
     controller.abort();
     expect((await joining).state).toMatchObject({ outcome: "cancelled" });
     expect(c.executions[0]!.cancelCalls).toBe(1);
@@ -279,7 +280,7 @@ describe("join, collection, and retention contracts", () => {
     // An expired join must no longer own cancellation.
     const next = c.start();
     const detached = new AbortController();
-    await c.children.join(next.id, 1, detached.signal);
+    await c.children.join(next.id, 1, presentOne, detached.signal);
     detached.abort();
     expect(c.executions[1]!.cancelCalls).toBe(0);
     await c.children.close();
@@ -290,7 +291,7 @@ describe("join, collection, and retention contracts", () => {
     const run = c.start();
     const controller = new AbortController();
     let returned = false;
-    const joining = c.children.join(run.id, 1, controller.signal).then((result) => { returned = true; return result; });
+    const joining = c.children.join(run.id, 1, presentOne, controller.signal).then((result) => { returned = true; return result; });
     controller.abort();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(returned).toBe(false);
@@ -304,7 +305,7 @@ describe("join, collection, and retention contracts", () => {
   test("pre-aborted foreground joins still own cancellation through cleanup", async () => {
     const c = controlled();
     const run = c.start();
-    const result = await c.children.join(run.id, 1000, AbortSignal.abort());
+    const result = await c.children.join(run.id, 1000, presentOne, AbortSignal.abort());
     expect(result.state).toMatchObject({ status: "terminal", outcome: "cancelled" });
     expect(c.children.unread()).toEqual([]);
     await c.children.close();
@@ -313,7 +314,7 @@ describe("join, collection, and retention contracts", () => {
   test("wait-any deduplicates id/handle aliases, returns all selected snapshots, and collects only ready reports", async () => {
     const c = controlled();
     const runs = Array.from({ length: 3 }, () => c.start());
-    const joining = c.children.wait([...runs.map((run) => run.id), runs[1]!.handle!], 10000);
+    const joining = c.children.wait([...runs.map((run) => run.id), runs[1]!.handle!], 10000, presentAll);
     c.executions[1]!.finish();
     c.executions[2]!.finish();
     const results = await joining;
@@ -336,7 +337,7 @@ describe("join, collection, and retention contracts", () => {
     // per-child budgets. It must not become part of the expired wait's report.
     const later = setTimeout(() => c.executions[2]!.finish(), 25);
     try {
-      const results = await c.children.wait(runs.map((run) => run.id), 10);
+      const results = await c.children.wait(runs.map((run) => run.id), 10, presentAll);
       expect(results.map((result) => result.state.status)).toEqual(["running", "running", "running"]);
       expect(c.executions.every((execution) => execution.cancelCalls === 0)).toBe(true);
     } finally {
@@ -349,9 +350,9 @@ describe("join, collection, and retention contracts", () => {
     const c = controlled();
     const a = c.start(); const b = c.start();
     c.executions[0]!.facts.usage.input = 5;
-    const one = c.children.wait([a.id, b.id], 10000);
-    const two = c.children.wait([a.handle!], 10000);
-    const stop = c.children.stop(a.id);
+    const one = c.children.wait([a.id, b.id], 10000, presentAll);
+    const two = c.children.wait([a.handle!], 10000, presentAll);
+    const stop = c.children.stop(a.id, presentOne);
     expect((await one).map((result) => result.state.status)).toEqual(["terminal", "running"]);
     expect((await two)[0]!.state).toMatchObject({ outcome: "cancelled" });
     expect((await stop).state).toMatchObject({ outcome: "cancelled" });
@@ -365,15 +366,15 @@ describe("join, collection, and retention contracts", () => {
   test("empty/unknown selections and pre-aborted waits never partially consume completed reports", async () => {
     const c = controlled();
     const runs = [c.start(), c.start()];
-    await expect(c.children.wait([runs[0]!.id, "unknown"], 1)).rejects.toThrow("Unknown child");
+    await expect(c.children.wait([runs[0]!.id, "unknown"], 1, presentAll)).rejects.toThrow("Unknown child");
     c.executions.forEach((execution) => execution.finish());
     await Promise.all(c.executions.map((execution) => execution.done));
-    await expect(c.children.wait([], 1)).rejects.toThrow("at least one");
-    await expect(c.children.wait([runs[0]!.id, "unknown"], 1)).rejects.toThrow("Unknown child");
-    await expect(c.children.wait(runs.map((run) => run.id), 1, AbortSignal.abort())).rejects.toThrow("Wait cancelled");
+    await expect(c.children.wait([], 1, presentAll)).rejects.toThrow("at least one");
+    await expect(c.children.wait([runs[0]!.id, "unknown"], 1, presentAll)).rejects.toThrow("Unknown child");
+    await expect(c.children.wait(runs.map((run) => run.id), 1, presentAll, AbortSignal.abort())).rejects.toThrow("Wait cancelled");
     expect(c.children.unread().map((result) => result.id)).toEqual(runs.map((run) => run.id));
     expect(c.children.pruneCollected()).toBe(0);
-    await c.children.wait(runs.map((run) => run.id), 1);
+    await c.children.wait(runs.map((run) => run.id), 1, presentAll);
     expect(c.children.unread()).toEqual([]);
     await c.children.close();
   });
@@ -382,7 +383,7 @@ describe("join, collection, and retention contracts", () => {
     const c = controlled();
     const runs = [c.start(), c.start()];
     const controller = new AbortController();
-    const waiting = c.children.wait(runs.map((run) => run.id), 10000, controller.signal);
+    const waiting = c.children.wait(runs.map((run) => run.id), 10000, presentAll, controller.signal);
     c.executions.forEach((execution) => execution.finish());
     // Registry completion reactions wake the wait before this abort; the wait's
     // continuation runs afterward and must check cancellation before collecting.
@@ -391,10 +392,35 @@ describe("join, collection, and retention contracts", () => {
     expect(c.executions.every((execution) => execution.cancelCalls === 0)).toBe(true);
     expect(c.children.unread().map((result) => result.id)).toEqual(runs.map((run) => run.id));
     expect(c.children.pruneCollected()).toBe(0);
-    expect((await c.children.wait(runs.map((run) => run.id), 1)).map((result) => result.output)).toEqual(["done", "done"]);
+    expect((await c.children.wait(runs.map((run) => run.id), 1, presentAll)).map((result) => result.output)).toEqual(["done", "done"]);
     await c.children.close();
   });
 
+
+  test("a batch with omitted answers collects only delivered reports", async () => {
+    const c = controlled();
+    const [withAnswer, noAnswer] = [c.start(), c.start()] as const;
+    c.executions[0]!.finish({ output: "answer not to lose" });
+    c.executions[1]!.finish({ output: "", outcome: "failed", errorMessage: "startup failed" });
+    await Promise.all(c.executions.map((execution) => execution.done));
+    const ids = [withAnswer.id, noAnswer.id];
+    await expect(c.children.wait(ids, 1, () => { throw new Error("format failed"); })).rejects.toThrow("format failed");
+    expect(c.children.list().map((report) => report.unread)).toEqual([true, true]);
+
+    const batch = await c.children.wait(ids, 1, (results) => {
+      const budget = jsonBytes({ command: "wait", results: results.map(minimalChildResult) });
+      const { results: delivered } = boundDetails({ command: "wait", results }, budget);
+      return { value: delivered, delivered };
+    });
+    expect(batch[0]).toMatchObject({ outputTruncation: { truncated: true, retainedBytes: 0 } });
+    expect(batch[0]!.output).toBeUndefined();
+    expect(c.children.pruneCollected()).toBe(1);
+    expect(c.children.get(withAnswer.id).unread).toBe(true);
+    const [recovered] = await c.children.wait([withAnswer.id], 1, presentAll);
+    expect(recovered!.output).toBe("answer not to lose");
+    expect(c.children.pruneCollected()).toBe(1);
+    await c.children.close();
+  });
 
   test("never evicts unread results; collecting one permits only that result to be replaced", async () => {
     const c = controlled();
@@ -407,7 +433,7 @@ describe("join, collection, and retention contracts", () => {
     expect(() => c.start()).toThrow("unread");
     expect(c.children.unread().map((result) => result.id)).toEqual(ids);
     expect(c.children.pruneCollected()).toBe(0);
-    await c.children.wait([ids[0]!], 1);
+    await c.children.wait([ids[0]!], 1, presentAll);
     c.start();
     expect(() => c.children.get(ids[0]!)).toThrow("Unknown child");
     expect(c.children.unread().map((result) => result.id)).toEqual(ids.slice(1));
@@ -443,7 +469,7 @@ describe("join, collection, and retention contracts", () => {
     const run = children.start({ prompt: "x", tools: [], cwd: process.cwd() });
     fixture.executions[0]!.finish();
     await fixture.executions[0]!.done;
-    expect((await children.wait([run.id], 1))[0]!.output).toBe("done");
+    expect((await children.wait([run.id], 1, presentAll))[0]!.output).toBe("done");
     expect(children.pruneCollected()).toBe(1);
     await children.close();
   });

@@ -165,12 +165,14 @@ function fitChildResult(result: ChildResult, minimal: ChildResult, maxBytes?: nu
   };
   // Account for object overhead and JSON escaping rather than dropping a
   // successful report merely because its full text fills the output budget.
-  const addText = (key: "output" | "prompt" | "stderr" | "errorMessage" | "model", value: string | undefined, cap: number, truncate: typeof truncateOutput = truncateOutput): void => {
+  const addText = (key: "output" | "prompt" | "stderr" | "errorMessage" | "model", value: string | undefined, cap: number, truncate: (value: string, budget: number) => string = truncateOutput): void => {
     if (value === undefined) return;
     let low = 0;
     let high = Math.min(cap, maxBytes ?? cap, Buffer.byteLength(value, "utf8"));
     const tryText = (budget: number) => {
       const text = truncate(value, budget);
+      // For report output, a zero-byte prefix fits without adding a field.
+      if (key === "output" && !text && value.length > 0) return true;
       return key === "prompt" && value.length > 0 && text.length === 0 ? false : addCandidate(key, text);
     };
     if (tryText(high)) return;
@@ -183,7 +185,9 @@ function fitChildResult(result: ChildResult, minimal: ChildResult, maxBytes?: nu
   // Primary diagnostics outrank optional recovery paths. A whole path can
   // otherwise consume every byte of a batch share and erase the failure cause.
   addText("errorMessage", result.errorMessage, 512);
-  // Reserve task identity and actionable diagnostics before filling the report.
+  // Keep a real answer prefix before optional context can exhaust this share.
+  // The envelope already carries truncation metadata; a marker is not answer text.
+  addText("output", result.output, 256, utf8Prefix);
   addText("prompt", result.prompt, 256);
   addText("stderr", result.stderr, 1024, truncateHeadTail);
   // Paths must fit whole: never return a truncated resume target.
@@ -192,7 +196,7 @@ function fitChildResult(result: ChildResult, minimal: ChildResult, maxBytes?: nu
   if (result.thinking !== undefined) addCandidate("thinking", result.thinking);
   if (result.tools !== undefined) addCandidate("tools", [...result.tools]);
   addCandidate("cwd", result.cwd);
-  addText("output", result.output, MAX_OUTPUT_BYTES);
+  addText("output", result.output, MAX_OUTPUT_BYTES, utf8Prefix);
   // Expand context only when the report leaves room.
   addText("prompt", result.prompt, MAX_DIAGNOSTIC_BYTES);
   addText("stderr", result.stderr, MAX_DIAGNOSTIC_BYTES, truncateHeadTail);

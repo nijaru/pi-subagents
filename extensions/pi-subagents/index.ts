@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import { canonicalSession } from "./launch.ts";
-import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { childProfile } from "./launch-profile.ts";
 import { Check, Errors } from "typebox/value";
@@ -12,7 +12,7 @@ import { truncateOutput } from "./bounds.ts";
 import { childResponse as answer } from "./response.ts";
 import { isRunning } from "./types.ts";
 import { SubagentDetailsSchema } from "./result-schema.ts";
-import type { ChildResult, SubagentDetails } from "./types.ts";
+import type { ChildResult } from "./types.ts";
 import { childListText, renderChildCall, renderChildResult, renderChildNotice } from "./render.ts";
 import { CompletionDelivery } from "./delivery.ts";
 import { childStatus as summary, childStatuses, childReports, formatElapsed, waitCall } from "./reports.ts";
@@ -22,7 +22,11 @@ export type { SubagentParams } from "./params.ts";
 export type { ChildResult, ChildActivity, SubagentDetails, AgentOutcome, ChildState, UsageSummary } from "./types.ts";
 export { MAX_CONCURRENCY } from "./limits.ts";
 
-function outcome(command: "run" | "wait", results: ChildResult[]): AgentToolResult<SubagentDetails> {
+function presented(value: ReturnType<typeof answer>) {
+  return { value, delivered: value.details.results };
+}
+
+function outcome(command: "run" | "wait", results: ChildResult[]) {
   const waitExpired = command === "wait" ? results.every(isRunning) : undefined;
   const remaining = command === "wait" ? results.filter(isRunning).length : 0;
   const preamble = remaining > 0
@@ -80,16 +84,14 @@ export default function (pi: ExtensionAPI) {
         return answer("status", results, childStatuses);
       }
       if (params.command === "stop") {
-        const result = await owner.stop(params.id);
-        return answer("stop", [result], childReports);
+        return owner.stop(params.id, (results) => presented(answer("stop", results, childReports)));
       }
       if (params.command === "steer") {
         const result = await owner.steer(params.id, params.message, signal);
         return answer("steer", [result], ([view]) => `Steering queued for ${view!.handle ?? view!.id}.`);
       }
       if (params.command === "wait") {
-        const results = await owner.wait(params.ids, params.timeoutMs ?? DEFAULT_WAIT_MS, signal);
-        return outcome("wait", results);
+        return owner.wait(params.ids, params.timeoutMs ?? DEFAULT_WAIT_MS, (results) => presented(outcome("wait", results)), signal);
       }
       if (signal?.aborted) throw new Error("Child launch cancelled.");
       const activeTools = pi.getActiveTools();
@@ -133,11 +135,9 @@ export default function (pi: ExtensionAPI) {
         return answer("spawn", [run], ([view]) => `Started child ${view!.handle}${view!.label ? ` (${view!.label})` : ""} in the background. ${completion} Continue independent work; to collect its report, call ${waitCall([view!.handle ?? view!.id])}.${view!.sessionFile ? `\nSession: ${view!.sessionFile}` : ""}`);
       }
       const budget = params.joinTimeoutMs ?? foregroundBudgetMs();
-      const result = await owner.join(run.id, budget, signal);
-      if (isRunning(result)) {
-        return answer("run", [result], ([view]) => `${summary(view!)}\nStill running after ${formatElapsed(budget)}; it continues in the background. ${completion} To collect its report, call ${waitCall([view!.handle ?? view!.id])}.`);
-      }
-      return outcome("run", [result]);
+      return owner.join(run.id, budget, (results) => presented(isRunning(results[0]!)
+        ? answer("run", results, ([view]) => `${summary(view!)}\nStill running after ${formatElapsed(budget)}; it continues in the background. ${completion} To collect its report, call ${waitCall([view!.handle ?? view!.id])}.`)
+        : outcome("run", results)), signal);
     },
     renderCall: renderChildCall,
     renderResult: renderChildResult,
@@ -166,7 +166,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       const results = children.list();
-      const unread = children.unreadCount();
+      const unread = results.filter((result) => result.unread).length;
       const header = results.length === 0 ? "No retained child agents." : `${results.length} retained${unread ? ` · ${unread} unread` : ""}`;
       ctx.ui.notify(`${header}\n${childListText(results)}`.trim(), "info");
     },

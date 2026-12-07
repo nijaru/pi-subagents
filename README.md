@@ -46,7 +46,7 @@ Task prompts are wrapped in a `Task:` envelope and steering messages in a `Steer
 
 By default, an unread completion requests a continuation once: at the next successful active boundary, or by starting a turn if the TUI or RPC parent is idle. Completions that arrive together share a notice. Use `wake: false` on `spawn` or `run` for manual collection. Print mode does not stay alive waiting for children.
 
-Notices list handles, not reports, and show the `wait` call to collect them. Parent compaction does not stop children or discard reports. If a notice or handle is lost, call `subagent` with `{"command":"status"}` to find the child and its unread report. `run`, `wait`, and `stop` collect terminal reports they return; `status` does not. Collected reports can be cleared or evicted.
+Notices list handles, not reports, and show the `wait` call to collect them. Parent compaction does not stop children or discard reports. If a notice or handle is lost, call `subagent` with `{"command":"status"}` to find the child and its unread report. Only `run`, `wait`, and `stop` collect reports. If the response budget omits a child’s answer entirely, the report stays unread; use `wait` on that handle alone. Collected reports can be cleared or evicted.
 
 `/subagents disarm [id]` revokes pending wakes without stopping children. An abort or final failure disarms wakes; a successful retry preserves them. Pi does not report Escape pressed after the session is already idle, so use `disarm` in that case. It cannot recall a turn that already started.
 

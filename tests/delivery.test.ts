@@ -11,7 +11,7 @@ import { CompletionDelivery } from "../extensions/pi-subagents/delivery.ts";
 import { SessionChildren } from "../extensions/pi-subagents/children.ts";
 import { MAX_OUTPUT_BYTES, MAX_RETAINED_RUNS } from "../extensions/pi-subagents/limits.ts";
 import { emptyUsage } from "../extensions/pi-subagents/types.ts";
-import { controlledSupervisor } from "./fixtures/controlled-children.ts";
+import { controlledSupervisor, presentAll } from "./fixtures/controlled-children.ts";
 
 function assistant(stopReason: AssistantMessage["stopReason"]): AssistantMessage {
   return {
@@ -78,7 +78,7 @@ describe("non-consuming readiness announcements", () => {
     expect(c.boundary()).toBeUndefined();
     expect(c.boundary("completed", [], "agent_before_settle")).toBeUndefined();
     expect(c.children.unread()).toHaveLength(2);
-    expect((await c.children.wait(runs.map((run) => run.id), 1)).map((result) => result.output)).toEqual(["PRIVATE_REPORT", "PRIVATE_REPORT"]);
+    expect((await c.children.wait(runs.map((run) => run.id), 1, presentAll)).map((result) => result.output)).toEqual(["PRIVATE_REPORT", "PRIVATE_REPORT"]);
     expect(c.children.unread()).toEqual([]);
     await c.close();
   });
@@ -86,7 +86,7 @@ describe("non-consuming readiness announcements", () => {
   test("explicit joins own completion and suppress both inbox and automatic notices", async () => {
     const c = controlled();
     const run = c.start();
-    const joining = c.children.wait([run.handle!], 1000);
+    const joining = c.children.wait([run.handle!], 1000, presentAll);
     await c.finish(0);
     await joining;
     expect(c.boundary()).toBeUndefined();
@@ -100,9 +100,9 @@ describe("non-consuming readiness announcements", () => {
   test("an expired or cancelled join rearms later delivery without stopping the child", async () => {
     const c = controlled();
     const run = c.start();
-    await c.children.wait([run.id], 1);
+    await c.children.wait([run.id], 1, presentAll);
     const controller = new AbortController();
-    const joining = c.children.wait([run.id], 10000, controller.signal);
+    const joining = c.children.wait([run.id], 10000, presentAll, controller.signal);
     controller.abort();
     await expect(joining).rejects.toThrow("Wait cancelled");
     expect(c.executions[0]!.cancelCalls).toBe(0);
@@ -139,7 +139,7 @@ describe("non-consuming readiness announcements", () => {
     expect(c.boundary("error")).toBeUndefined();
     expect(c.children.hasReadyWake()).toBe(true);
     expect(c.boundary()?.entries?.[0]).toMatchObject({ details: { handles: [run.handle] } });
-    expect((await c.children.wait([run.id], 1))[0]!.output).toBe("PRIVATE_REPORT");
+    expect((await c.children.wait([run.id], 1, presentAll))[0]!.output).toBe("PRIVATE_REPORT");
     await c.close();
   });
 
@@ -156,7 +156,7 @@ describe("non-consuming readiness announcements", () => {
     expect(c.children.unread().map((result) => result.id)).toEqual([run.id]);
     c.delivery.started(c.ctx);
     expect(c.boundary()).toBeUndefined();
-    expect((await c.children.wait([run.id], 1))[0]!.output).toBe("PRIVATE_REPORT");
+    expect((await c.children.wait([run.id], 1, presentAll))[0]!.output).toBe("PRIVATE_REPORT");
     expect(c.boundary()).toBeUndefined();
     await c.close();
   });
@@ -189,7 +189,7 @@ describe("non-consuming readiness announcements", () => {
     await c.drain();
     expect(c.wakes).toHaveLength(1);
     expect(c.children.pruneCollected()).toBe(0);
-    expect((await c.children.wait(runs.map((run) => run.id), 1)).map((run) => run.output)).toEqual(["PRIVATE_REPORT", "PRIVATE_REPORT"]);
+    expect((await c.children.wait(runs.map((run) => run.id), 1, presentAll)).map((run) => run.output)).toEqual(["PRIVATE_REPORT", "PRIVATE_REPORT"]);
     await c.close();
   });
 
@@ -221,7 +221,7 @@ describe("non-consuming readiness announcements", () => {
     await c.drain();
     expect(c.wakes).toEqual([]);
     expect(c.boundary()).toBeUndefined();
-    expect((await c.children.wait([armed.id, manual.id], 1)).map((run) => run.output)).toEqual(["PRIVATE_REPORT", "PRIVATE_REPORT"]);
+    expect((await c.children.wait([armed.id, manual.id], 1, presentAll)).map((run) => run.output)).toEqual(["PRIVATE_REPORT", "PRIVATE_REPORT"]);
     await c.close();
   });
 
@@ -256,7 +256,7 @@ describe("non-consuming readiness announcements", () => {
     expect(c.statuses.at(-1)).toBe(`${MAX_RETAINED_RUNS} unread child results`);
     expect(() => c.start()).toThrow("unread");
     expect(c.children.pruneCollected()).toBe(0);
-    await c.children.wait([c.children.list()[0]!.id], 1);
+    await c.children.wait([c.children.list()[0]!.id], 1, presentAll);
     expect(c.start()).toBeDefined();
     await c.close();
   });
