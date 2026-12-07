@@ -145,7 +145,8 @@ describe("session ownership through detached results", () => {
     report.deadline!.expiresAt = 999;
     report.interruption!.activeToolCount = 999;
     report.outputTruncation!.retainedBytes = 999;
-    const terminal = c.children.get(run.id);
+    const { unread, ...terminal } = c.children.get(run.id);
+    expect(unread).toBe(true);
     expect(terminal).toMatchObject({
       ...expected, activity: undefined, currentTool: undefined,
       cleanup: { status: "confirmed" }, state: { status: "terminal", outcome: "completed", finishedAt: 3 },

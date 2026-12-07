@@ -10,7 +10,7 @@ Requires Pi 1.3.0+ from a Node/npm installation with the `pi` CLI and Node 22.19
 ## Normal workflow
 
 1. Give each child a concrete task with evidence, scope, constraints, expected output, and checks. Fresh children do not receive parent conversation history; their own Pi configuration, skills, and applicable AGENTS.md files still load.
-2. Use **run** for a result, or **spawn** for independent work alongside useful local work. Spawn independent tasks before waiting. Optional `label` gives each task a short name (at most 80 characters, one line); use returned handles for control, not labels.
+2. Use **run** to start and briefly join a child when you need its result next. Use **spawn** to start a background child and immediately get its handle. Spawn independent tasks before waiting. Optional `label` gives each task a short name (at most 80 characters, one line); use returned handles for control, not labels.
 3. Use **wait** with `ids` containing handles (`sa-4821`) when results block progress. It wakes when any selected child finishes, returns ready reports, and identifies remaining children. Wait again only on remaining handles; do not poll or duplicate running work.
 4. Inspect reports and changes, integrate, and verify in the parent.
 
@@ -23,7 +23,7 @@ Requires Pi 1.3.0+ from a Node/npm installation with the `pi` CLI and Node 22.19
 
 **status** inspects one handle or lists retained children without collecting reports. **stop** cancels a child and joins cleanup; safe to repeat. `status`, `wait`, `stop`, and `steer` also accept full UUIDs.
 
-An unread completion can continue the live parent once, including after it goes idle. Use `wait` after the handle notice to retrieve the report; the notice does not collect it. Wait immediately only when the result blocks further work. Use `wake: false` for manual collection. `/subagents disarm [id]` revokes pending wakes without stopping children. Parent aborts and errors that end the run also disarm them; successfully retried errors do not. Disarmed or missed notices leave the report available through `wait`.
+An unread completion can continue the live parent once, including after it goes idle. Use `wait` after the handle notice to retrieve the report; the notice does not collect it. Wait immediately only when the result blocks further work. Use `wake: false` for manual collection. `/subagents disarm [id]` revokes pending wakes without stopping children. Parent aborts and errors that end the run also disarm them; successfully retried errors do not. Compaction does not stop children or discard reports. If a handle or notice is lost, call `subagent` with `{"command":"status"}` to find the child and its unread report. Collect required reports before ending a one-shot session; background work cannot outlive the parent.
 
 ## Tools and write ownership
 

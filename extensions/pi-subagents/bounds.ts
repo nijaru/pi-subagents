@@ -118,6 +118,7 @@ export function minimalChildResult(result: ChildResult): ChildResult {
     id: result.id,
     ...(result.handle === undefined ? {} : { handle: result.handle }),
     ...(result.label === undefined ? {} : { label: result.label }),
+    ...(result.unread === undefined ? {} : { unread: result.unread }),
     ...(result.phase === undefined ? {} : { phase: result.phase }),
     ...(result.errorKind === undefined ? {} : { errorKind: result.errorKind }),
     ...(result.timeoutPhase === undefined ? {} : { timeoutPhase: result.timeoutPhase }),

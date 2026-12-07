@@ -126,11 +126,24 @@ describe("RPC-backed subagent tool", () => {
     expect(next.details.results[0].handle).not.toBe(child.handle);
   });
 
+  test("a foreground join expiry exposes the same child for background collection", async () => {
+    const h = host();
+    const detached = await h.execute({ command: "run", prompt: "hello", tools: [], joinTimeoutMs: 1 });
+    const { handle, state } = detached.details.results[0];
+    expect(state.status).toBe("running");
+    expect(detached.content[0].text).toContain("continues in the background");
+    expect(detached.content[0].text).toContain(`subagent {"command":"wait","ids":["${handle}"]}`);
+    const joined = await h.execute({ command: "wait", ids: [handle] });
+    expect(joined.details.results[0]).toMatchObject({ handle, state: { outcome: "completed" }, output: "done" });
+  });
+
   test("starts in the background, steers, and joins", async () => {
     const h = host();
     const started = await h.execute({ command: "spawn", prompt: "SCENARIO=steer", tools: [] });
     const handle = started.details.results[0].handle;
     expect(started.details.results[0].state.status).toBe("running");
+    expect(started.content[0].text).toContain("in the background.");
+    expect(started.content[0].text).toContain(`subagent {"command":"wait","ids":["${handle}"]}`);
     const steered = await h.execute({ command: "steer", id: handle, message: "focus" });
     expect(steered.details.command).toBe("steer");
     const joined = await h.execute({ command: "wait", ids: [handle], timeoutMs: 5000 });
@@ -221,7 +234,7 @@ describe("RPC-backed subagent tool", () => {
     } finally { await h.execute({ command: "stop", id: handle }); }
   });
 
-  test("low-level agent restarts cannot rearm readiness continuations", async () => {
+  test("a dropped completion notice can be recovered without a handle or duplicate wake", async () => {
     const h = host();
     h.handlers.get("before_agent_start")?.({}, h.context);
     const started = await h.execute({ command: "spawn", prompt: "hello", tools: [] });
@@ -237,12 +250,24 @@ describe("RPC-backed subagent tool", () => {
       expect(ready).toBe(true);
       const boundary = () => h.handlers.get("agent_before_settle")({ entries: [], outcome: "completed" }, h.context);
       expect(boundary()?.continue).toBe(true);
+      for (const params of [{ command: "status" }, { command: "status", id }]) {
+        const inspected = await h.execute(params);
+        expect(inspected.structuredContent.results[0]).toMatchObject({ handle: id, unread: true });
+        expect(inspected.content[0].text).toContain(`subagent {"command":"wait","ids":["${id}"]}`);
+        expect(inspected.content[0].text).toContain(`${id} [completed] · unread`);
+        expect(inspected.content[0].text).toContain("hello"); // Unlabeled task is recognizable.
+      }
       // Pi emits agent_start on automatic agent.continue(), without starting a
       // new user/custom-message run. It must not reoffer the same child again.
       h.handlers.get("agent_start")?.({}, h.context);
       expect(boundary()).toBeUndefined();
       h.handlers.get("before_agent_start")?.({}, h.context);
       expect(boundary()).toBeUndefined();
+      const collected = await h.execute({ command: "wait", ids: [id] });
+      expect(collected.details.results[0].output).toBe("done");
+      const inspected = await h.execute({ command: "status" });
+      expect(inspected.details.results[0].unread).toBeUndefined();
+      expect(inspected.content[0].text).not.toContain("Collect unread");
     } finally { await h.execute({ command: "stop", id }); }
   });
 

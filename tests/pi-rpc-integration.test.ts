@@ -132,6 +132,8 @@ export default (pi: any) => {
     expect(delegated.message.isError).toBe(false);
     expect(delegated.message.details.results[0].label).toBe("fixture review");
     const declaration = requests[0].tools.map((tool: any) => tool.function ?? tool).find((tool: any) => tool.name === "subagent");
+    expect(declaration.description).toContain("command=spawn to start in the background");
+    expect(JSON.stringify(requests[0])).toContain("If you lose a child handle after compaction or miss a completion notice, call subagent");
     expect(declaration.strict).toBe(supportsStrictMode ? true : undefined);
     expect(declaration.parameters.required).toEqual(supportsStrictMode ? Object.keys(declaration.parameters.properties) : ["command"]);
     expect(declaration.parameters.additionalProperties).toBe(false);

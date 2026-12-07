@@ -1,10 +1,11 @@
 import type { AgentBeforeSettleEvent, BoundaryResult, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { SessionChildren } from "./children.ts";
+import { waitCall } from "./reports.ts";
 
 function notice(handles: string[]) {
   return {
     customType: "subagent-ready", display: true,
-    content: `Child results ready: ${handles.join(", ")}. Read them with subagent wait; this notice does not contain their reports.`,
+    content: `Child results ready: ${handles.join(", ")}. Collect the reports with ${waitCall(handles)}.`,
     details: { handles },
   };
 }

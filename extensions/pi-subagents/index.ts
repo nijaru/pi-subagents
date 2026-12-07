@@ -15,7 +15,7 @@ import { SubagentDetailsSchema } from "./result-schema.ts";
 import type { ChildResult, SubagentDetails } from "./types.ts";
 import { childListText, renderChildCall, renderChildResult, renderChildNotice } from "./render.ts";
 import { CompletionDelivery } from "./delivery.ts";
-import { childStatus as summary, childStatuses, childReports, formatElapsed } from "./reports.ts";
+import { childStatus as summary, childStatuses, childReports, formatElapsed, waitCall } from "./reports.ts";
 
 export { SubagentParamsSchema } from "./params.ts";
 export type { SubagentParams } from "./params.ts";
@@ -53,18 +53,18 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "subagent",
     label: "Subagent",
-    description: "Delegate a self-contained task to a fresh Pi child. Spawn returns a handle immediately; run joins briefly. Wait retrieves reports, status inspects, stop cancels. Uses built-in read tools by default; request mutation or custom tools explicitly. Uncollected results can wake the parent. Children are leaves.",
+    description: "Delegate a self-contained task to a fresh Pi child with no parent conversation history. Use command=spawn to start in the background and return a handle immediately, or command=run to start and wait briefly. Use wait to collect reports, status to list or inspect children, steer to queue a correction, and stop to cancel. Background completions can wake a live parent once. Children cannot outlive the parent session or delegate.",
     parameters: SubagentParamsSchema,
     constrainedSampling: { type: "json_schema", strict: "prefer" },
     outputSchema: SubagentDetailsSchema,
     executionMode: "parallel",
-    promptSnippet: "Use run for a fresh-context result or spawn for independent work alongside useful local work.",
+    promptSnippet: "Delegate to a fresh child: spawn in the background, run and join briefly, or wait for reports.",
     promptGuidelines: [
-      "Give subagent tasks relevant evidence, scope, constraints, expected output and checks. Prefer direct work for routine or tightly coupled tasks; the parent owns integration and verification. Use short labels to distinguish parallel tasks; control children by handles, not labels.",
-      "Request subagent mutation tools explicitly. Concurrent writers, including parent and child, need separate worktrees; tool allowlists and subprocesses are not sandboxes.",
-      "Spawn independent subagent tasks before waiting. An uncollected completion resumes a live parent once by default, so let it finish rather than polling. Use wait when its result blocks immediate work and to retrieve reports after a notice. Do not relaunch when a join expires.",
-      "Cancelling wait leaves children running; stop cancels them. Use persist:true only if the task needs a saved conversation for recovery.",
-      "Startup, execution and join budgets are separate. A failed or timed-out mutating run may already have changed files. Check state.outcome and cleanup.status before deciding whether to retry.",
+      "With subagent, prefer direct work for routine or tightly coupled tasks. Give each child its own evidence, scope, constraints, deliverable, and checks. Label parallel tasks for recognition; use handles for control. Integrate and verify results yourself.",
+      "With subagent, start independent work with spawn before waiting. Keep working without polling. Call wait with ids when blocked on results or when a completion notice arrives. A join expiry leaves the child running; do not relaunch it.",
+      'If you lose a child handle after compaction or miss a completion notice, call subagent with {"command":"status"} to recover handles and find unread reports. Compaction does not stop children.',
+      "Subagent uses built-in read tools by default. Request write tools only when needed and give concurrent writers separate worktrees. A tool allowlist is not a sandbox.",
+      "Cancelling subagent wait leaves children running; stop cancels them. Before retrying a failed or interrupted subagent task, inspect state.outcome and cleanup.status and reconcile possible side effects.",
     ],
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (!Check(SubagentParamsSchema, params)) {
@@ -117,7 +117,7 @@ export default function (pi: ExtensionAPI) {
       // A different model uses its own Pi defaults, not a potentially expensive or unsupported parent effort.
       const thinking = params.thinking ?? (model === parentModel ? ctx.thinkingLevel : undefined);
       const wake = params.wake !== false;
-      const completion = wake ? "An unread completion can resume this live session once." : "Automatic continuation is disabled; collect the report with wait.";
+      const completion = wake ? "A completion notice can resume this live session once." : "Automatic continuation is disabled; collect the report manually.";
       const run = owner.start({
         prompt: params.prompt, label: params.label?.trim(), tools, cwd, wake,
         model, thinking, strictThinking: params.thinking !== undefined,
@@ -130,12 +130,12 @@ export default function (pi: ExtensionAPI) {
         excludeTools,
       });
       if (params.command === "spawn") {
-        return answer("spawn", [run], ([view]) => `Started child ${view!.handle}${view!.label ? ` (${view!.label})` : ""}. ${completion} Continue non-overlapping work, or use wait if the result blocks immediate progress.${view!.sessionFile ? `\nSession: ${view!.sessionFile}` : ""}`);
+        return answer("spawn", [run], ([view]) => `Started child ${view!.handle}${view!.label ? ` (${view!.label})` : ""} in the background. ${completion} Continue independent work; to collect its report, call ${waitCall([view!.handle ?? view!.id])}.${view!.sessionFile ? `\nSession: ${view!.sessionFile}` : ""}`);
       }
       const budget = params.joinTimeoutMs ?? foregroundBudgetMs();
       const result = await owner.join(run.id, budget, signal);
       if (isRunning(result)) {
-        return answer("run", [result], ([view]) => `${summary(view!)}\nStill running after ${formatElapsed(budget)}; it continues as background work. ${completion} Use wait if the result blocks immediate progress.`);
+        return answer("run", [result], ([view]) => `${summary(view!)}\nStill running after ${formatElapsed(budget)}; it continues in the background. ${completion} To collect its report, call ${waitCall([view!.handle ?? view!.id])}.`);
       }
       return outcome("run", [result]);
     },

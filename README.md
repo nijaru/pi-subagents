@@ -19,9 +19,10 @@ Use `subagent` to start, inspect, or collect a task:
 | Command | Purpose |
 | --- | --- |
 | `run` | Start a child and join it for up to `joinTimeoutMs` (60 seconds by default). If the join expires, the child continues in the background. |
-| `spawn` | Start a child and return its handle immediately. |
-| `wait` | Join one or more children. Wakes when any selected child finishes. |
-| `status` | Inspect one child or list retained children. Does not consume results. |
+| `spawn` | Start a background child and return its handle immediately. |
+| `wait` | Collect ready reports. If none are ready, wait for any selected child to finish. |
+| `status` | Inspect one child or list all retained children and identify unread reports. Does not collect reports. |
+| `steer` | Queue a new instruction for a running child without interrupting its current work. |
 | `stop` | Cancel a child and join its cleanup. |
 
 Every child gets a short session-scoped handle (`sa-<n>`). `wait`, `status`, `stop`, and `steer` accept the handle or the full UUID. Optional `label` on `run`/`spawn` gives the task a name in reports and the UI: at most 80 characters, nonblank, on one line. Labels may repeat; they are not control identities.
@@ -31,7 +32,7 @@ Every child gets a short session-scoped handle (`sa-<n>`). `wait`, `status`, `st
 ```
 
 ```json
-{"command":"spawn","prompt":"Implement the parser regression test. Own only tests/parser.test.ts and run it.","tools":["read","edit","bash"],"persist":true}
+{"command":"spawn","label":"test coverage","prompt":"Review tests/parser.test.ts for missing regression cases. Report gaps with file and line numbers."}
 {"command":"wait","ids":["sa-4821"]}
 ```
 
@@ -45,7 +46,7 @@ Task prompts are wrapped in a `Task:` envelope and steering messages in a `Steer
 
 By default, an unread completion requests a continuation once: at the next successful active boundary, or by starting a turn if the TUI or RPC parent is idle. Completions that arrive together share a notice. Use `wake: false` on `spawn` or `run` for manual collection. Print mode does not stay alive waiting for children.
 
-Notices list handles, not reports. Use `wait` to collect reports. `run`, `wait`, and `stop` collect terminal reports they return; `status` does not. Collected reports can be cleared or evicted. If a notice is dropped, `status` and `/subagents` can still find the result.
+Notices list handles, not reports, and show the `wait` call to collect them. Parent compaction does not stop children or discard reports. If a notice or handle is lost, call `subagent` with `{"command":"status"}` to find the child and its unread report. `run`, `wait`, and `stop` collect terminal reports they return; `status` does not. Collected reports can be cleared or evicted.
 
 `/subagents disarm [id]` revokes pending wakes without stopping children. An abort or final failure disarms wakes; a successful retry preserves them. Pi does not report Escape pressed after the session is already idle, so use `disarm` in that case. It cannot recall a turn that already started.
 

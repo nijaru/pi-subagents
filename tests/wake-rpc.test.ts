@@ -118,7 +118,9 @@ test("real RPC parent wakes when a delayed manual compaction hook finishes", asy
     if (!handle) return { content: "PARENT_SENTINEL context" };
     if (text.includes("CHILD_REPORT")) return { content: "COLLECTED" };
     noticeCount++;
-    return call("collect_child", { command: "wait", ids: [handle] });
+    const waitArgs = { command: "wait", ids: [handle] };
+    expect(text).toContain(JSON.stringify(`subagent ${JSON.stringify(waitArgs)}`).slice(1, -1));
+    return call("collect_child", waitArgs);
   });
   writeFileSync(path.join(fixture.dir, "settings.json"), JSON.stringify({ compaction: { enabled: false, keepRecentTokens: 1 } }));
   const hook = path.join(fixture.dir, "delayed-compact.ts");

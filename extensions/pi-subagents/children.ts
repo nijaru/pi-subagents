@@ -57,7 +57,7 @@ export class SessionChildren {
 
   private lookup(id: string): RetainedChild {
     const child = this.children.get(id) ?? [...this.children.values()].find((child) => child.handle === id);
-    if (!child) throw new Error(`Unknown child: ${id}. Handles are session-scoped; oldest completed, collected handles may be evicted after ${MAX_RETAINED_RUNS}.`);
+    if (!child) throw new Error(`Unknown child: ${id}. Handles are session-scoped; completed, collected handles may be evicted at the ${MAX_RETAINED_RUNS}-handle limit. Use subagent status without id to list retained children.`);
     return child;
   }
 
@@ -72,9 +72,15 @@ export class SessionChildren {
       state: { status: "terminal", outcome, stopReason, finishedAt } });
   }
 
+  private inspect(child: RetainedChild): ChildResult {
+    const result = this.project(child);
+    if (child.execution.status === "finished" && !child.collected) result.unread = true;
+    return result;
+  }
+
   has(id: string): boolean { return this.children.has(id); }
-  get(id: string): ChildResult { return this.project(this.lookup(id)); }
-  list(): ChildResult[] { return [...this.children.values()].map((child) => this.project(child)); }
+  get(id: string): ChildResult { return this.inspect(this.lookup(id)); }
+  list(): ChildResult[] { return [...this.children.values()].map((child) => this.inspect(child)); }
 
   private availableReport(child: RetainedChild): boolean {
     return child.execution.status === "finished" && !child.collected && child.joins === 0;

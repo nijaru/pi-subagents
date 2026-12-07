@@ -99,7 +99,7 @@ export function resultText(result: ChildResult): string {
  * terminal failure must carry its cause (and a bounded partial report) here.
  */
 export function childStatus(result: ChildResult): string {
-  const head = childSummary(result, false);
+  const head = childSummary(result, result.label === undefined);
   if (result.state.status !== "terminal" || !failed(result)) return head;
   const cause = result.errorMessage || result.stderr;
   const lines = [head];
@@ -116,13 +116,21 @@ export function childSummary(result: ChildResult, includePrompt = true): string 
   const session = result.sessionFile ? `\nsession: ${result.sessionFile}` : "";
   const handle = result.handle ?? result.id;
   const observations = [deadlineSummary(result), activitySummary(result), cleanupSummary(result)].filter(Boolean).join("\n");
-  const head = `${handle} [${status}]${result.label ? ` · ${result.label}` : ""}${duration ? ` · ${duration}` : ""}${observations ? `\n${observations}` : ""}${model}${session}`;
+  const head = `${handle} [${status}]${result.unread ? " · unread" : ""}${result.label ? ` · ${result.label}` : ""}${duration ? ` · ${duration}` : ""}${observations ? `\n${observations}` : ""}${model}${session}`;
   return includePrompt && result.prompt !== undefined ? `${head}\n${truncateOutput(result.prompt, 256)}` : head;
+}
+
+export function waitCall(ids: readonly string[]): string {
+  return `subagent ${JSON.stringify({ command: "wait", ids })}`;
 }
 
 /** Formatting consumes one already-budgeted view; it never selects a different excerpt. */
 export function childStatuses(results: ChildResult[]): string {
-  return results.length ? results.map(childStatus).join("\n\n") : "No retained children.";
+  if (!results.length) return "No retained children.";
+  const unread = results.filter((result) => result.unread).map((result) => result.handle ?? result.id);
+  const rows = results.map(childStatus);
+  if (unread.length) rows.unshift(`Collect unread reports with ${waitCall(unread)}.`);
+  return rows.join("\n\n");
 }
 
 export function childReports(results: ChildResult[], { includePrompt = true } = {}): string {

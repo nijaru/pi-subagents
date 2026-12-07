@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { jsonBytes } from "../extensions/pi-subagents/bounds.ts";
-import { childReports } from "../extensions/pi-subagents/reports.ts";
+import { childReports, childStatuses } from "../extensions/pi-subagents/reports.ts";
 import { childResponse } from "../extensions/pi-subagents/response.ts";
 import { emptyUsage, type ChildResult } from "../extensions/pi-subagents/types.ts";
 import { Check } from "typebox/value";
@@ -27,6 +27,20 @@ test("optional recovery paths cannot crowd primary causes out of a full failure 
     expect(result.errorMessage).toContain(`protocol failure ${index}`);
     expect(text.text).toContain(`protocol failure ${index}`);
   }
+});
+
+test("a full status list keeps every unread handle and a valid collection call", () => {
+  const results = Array.from({ length: 32 }, (_, index): ChildResult => ({
+    id: `child-${index}`, handle: `sa-${index + 1}`, unread: true,
+    state: { status: "terminal", outcome: "completed", finishedAt: 2 },
+    output: "large report ".repeat(3000), stderr: "", usage: emptyUsage(),
+  }));
+  const response = childResponse("status", results, childStatuses);
+  expect(Check(SubagentDetailsSchema, response.structuredContent)).toBe(true);
+  expect(response.details!.results.every((child) => child.unread)).toBe(true);
+  const text = response.content[0]!;
+  if (text.type !== "text") throw new Error("Expected text report");
+  expect(text.text).toContain(JSON.stringify({ command: "wait", ids: results.map((child) => child.handle) }));
 });
 
 test.each(["run", "wait", "status", "stop"] as const)("a %s result preserves completed work while flagging unsafe cleanup", (command) => {

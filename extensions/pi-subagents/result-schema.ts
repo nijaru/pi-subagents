@@ -45,6 +45,7 @@ export const ChildResultSchema = Type.Object({
   id: Type.String(),
   handle: Type.Optional(Type.String({ description: "Short session-scoped handle; preferred in wait/status/stop/steer calls." })),
   label: Type.Optional(Type.String({ maxLength: 80, description: "Caller-supplied task label; display only, never a control identity." })),
+  unread: Type.Optional(Type.Literal(true, { description: "In status only: this terminal report has not been collected. Retrieve it with wait." })),
   phase: Type.Optional(Type.Enum(["starting", "running", "stopping"] as const, { type: "string", description: "Live execution phase; absent once terminal." })),
   errorKind: Type.Optional(Type.Enum(["startup", "provider", "protocol", "deadline", "cancelled", "unknown"] as const, { type: "string" })),
   timeoutPhase: Type.Optional(Type.Enum(["startup", "execution"] as const, { type: "string", description: "Which deadline expired for a timed_out result." })),
