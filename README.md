@@ -147,6 +147,10 @@ RPC preserves the normal Pi CLI runtime while supporting steering and session co
 
 `0.0.x` is pre-release: tool schema and result shape are not promised across patch releases.
 
+- **0.0.25**:
+  - Background completions can wake an idle parent. Completion notices and `status` show how to collect unread reports, even after parent compaction.
+  - Batch waits prioritize answer text and leave reports unread if their answers are omitted entirely.
+  - Built-in read-only and reasoning-only children start without ambient extensions, MCP, or a saved conversation. See [Migration](#migration) for changes to launch defaults and usage accounting.
 - **0.0.22**:
   - Request strict tool arguments on supported backends, including Codex/OpenAI, while enforcing resource and command limits for every provider.
   - Add optional task labels and keep successful answers newest-first so steering corrections get priority within bounded reports.
@@ -167,11 +171,12 @@ RPC preserves the normal Pi CLI runtime while supporting steering and session co
 
 ## Migration
 
-### Unreleased
+### 0.0.25
 
-- Read-only children with built-in tools now skip ambient extensions and MCP. Mutation and custom tools still load configured hooks. Use `fullConfig: true` for a review that needs configured extensions. Child conversations are now in memory by default; set `persist: true` to save one.
-- Child usage remains in reports; it is no longer copied into the parent ledger. Unread handles are available via `status` and `/subagents`, not unrelated tool results.
-- Background child completions can now resume an idle live parent by default. Set `wake: false` to preserve manual collection without an automatic continuation.
+- Default tools are now built-in `read`, `grep`, `find`, and `ls` when active in the parent. Request web or other custom tools explicitly. For a read-only task that needs configured extensions, set `fullConfig: true`.
+- Child conversations are in memory by default. Set `persist: true` if you need to resume a child later. On POSIX, lean read-only children without a saved session skip the hard-crash guard; ordinary shutdown still cleans them up.
+- Child usage is no longer copied to the parent ledger. Read it from each child report.
+- Background completions can wake an idle parent by default. Set `wake: false` for manual collection or use `/subagents disarm [id]` for existing children. Check `status` (`results[].unread`) or `/subagents` for unread handles; unrelated tool results no longer list them. For truncation, use `outputTruncation` rather than parsing markers in the answer text.
 
 ### 0.0.22
 
