@@ -1,3 +1,4 @@
+/** TUI rendering of budgeted tool results. */
 import { stripVTControlCharacters } from "node:util";
 import type { AgentToolResult, MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, type Component } from "@earendil-works/pi-tui";
@@ -8,7 +9,9 @@ import { ChildResultSchema } from "./result-schema.ts";
 import type { ChildResult, SubagentDetails } from "./types.ts";
 
 export function stripTerminalControls(value: string): string {
-  return stripVTControlCharacters(value).replace(/[^\P{Cc}\t\n]/gu, "");
+  // Also drop bidi controls/marks: U+202E et al. can reorder a rendered row
+  // to spoof handles or status.
+  return stripVTControlCharacters(value).replace(/[^\P{Cc}\t\n]/gu, "").replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
 }
 
 function oneLine(value: string, limit = 320): string {
@@ -37,8 +40,11 @@ export function renderChildCall(args: Record<string, unknown>, theme: Theme): Co
 }
 
 export function renderChildResult(result: AgentToolResult<SubagentDetails>, { expanded }: { expanded: boolean }): Component {
-  const entry = result.content[0];
-  const text = truncateOutput(stripTerminalControls(entry?.type === "text" ? entry.text : "(no output)"), MAX_OUTPUT_BYTES);
+  const content: unknown = result.content;
+  const entry = Array.isArray(content) ? content[0] : undefined;
+  const rawText = entry?.type === "text" && typeof entry.text === "string" ? entry.text
+    : typeof content === "string" ? content : "(no output)";
+  const text = truncateOutput(stripTerminalControls(rawText), MAX_OUTPUT_BYTES);
   if (expanded) return new Text(text, 0, 0);
   // Older saved tool results can lack structured details.
   const children = Array.isArray(result.details?.results) ? result.details.results.slice(0, MAX_RETAINED_RUNS) : [];

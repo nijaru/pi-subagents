@@ -10,6 +10,12 @@ function modelText(format: typeof formatReports, results: ChildResult[]): string
   if (text.type !== "text") throw new Error("Expected text response");
   return text.text;
 }
+test("long model ids are retained whole within budget", () => {
+  const model = `provider/${"m".repeat(400)}`;
+  const bounded = boundDetails({ command: "wait", results: [{ ...child(), model }] });
+  expect(bounded.results[0]!.model).toBe(model);
+});
+
 const childReports = (results: ChildResult[]) => modelText(formatReports, results);
 const childStatuses = (results: ChildResult[]) => modelText(formatStatuses, results);
 import { Check } from "typebox/value";

@@ -1,3 +1,4 @@
+/** Immutable launch specifications, the execution-owner interface, lifecycle snapshots, terminal reports, and cleanup disposition. */
 import type { ModelThinkingLevel, StopReason } from "@earendil-works/pi-ai";
 import type { AgentOutcome, ChildResult, UsageSummary } from "./types.ts";
 

@@ -64,3 +64,22 @@ test("status keeps useful failure causes and partial output", () => {
   expect(text).toContain("cause: specific failure");
   expect(text).toContain("partial output: partial answer");
 });
+
+test("render tolerates missing or malformed content and legacy string content", () => {
+  expect(renderChildResult({} as any, { expanded: false }).render(80)).toEqual(["(no output)"]);
+  expect(renderChildResult({ content: [{ type: "text", text: 123 }] } as any, { expanded: false }).render(80)).toEqual(["(no output)"]);
+  expect(renderChildResult({ content: "legacy text" } as any, { expanded: true }).render(80).join("").trim()).toBe("legacy text");
+});
+
+test("bidi controls are stripped from rendered rows", () => {
+  expect(stripTerminalControls("sa-1\u202Eevil\u2066x")).toBe("sa-1evilx");
+});
+
+test("corrupt timestamps degrade instead of throwing", () => {
+  const corrupt = {
+    ...child, cleanup: { status: "confirmed" as const }, state: { status: "terminal" as const, outcome: "failed" as const, finishedAt: 8000 },
+    deadline: { phase: "execution" as const, startedAt: 0, expiresAt: Number.NaN }, lastActivityAt: 9e15,
+  };
+  expect(() => childReports([corrupt])).not.toThrow();
+  expect(() => childStatus(corrupt)).not.toThrow();
+});

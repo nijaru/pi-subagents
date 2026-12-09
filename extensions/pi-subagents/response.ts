@@ -1,3 +1,4 @@
+/** Builds the one budgeted view shared by model text, structured results, and renderer details. */
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { boundDetails, jsonBytes, minimalChildResult } from "./bounds.ts";
 import { MAX_OUTPUT_BYTES } from "./limits.ts";

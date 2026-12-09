@@ -1,3 +1,4 @@
+/** Text formatting of the single budgeted report view: recovery paths and cleanup warnings; no independent excerpt selection. */
 import { truncateOutput } from "./bounds.ts";
 import { failed, isFiniteNumber, isRunning, type ChildResult } from "./types.ts";
 
@@ -35,9 +36,9 @@ export function withCredentialHint(message: string): string {
   return /No API key|No models match pattern|API key.*not found/i.test(message) ? `${message}\n\n${AUTH_HINT}` : message;
 }
 
-/** The built-in timeout cause; anything else is a real diagnostic worth showing. */
-export function isTimeoutSummary(message: string | undefined): boolean {
-  return message !== undefined && message.startsWith("Subagent timed out");
+/** Corrupt/legacy timestamps must degrade to omitted text, not throw RangeError. */
+function isoTime(timestamp: number): string | undefined {
+  return Number.isFinite(timestamp) && Math.abs(timestamp) <= 8.64e15 ? new Date(timestamp).toISOString() : undefined;
 }
 
 export function runtimeLabel(result: ChildResult): string {
@@ -54,13 +55,17 @@ export function runtimeLabel(result: ChildResult): string {
 export function deadlineSummary(result: ChildResult): string {
   const deadline = result.deadline;
   if (!deadline || (!isRunning(result) && !failed(result))) return "";
-  return `${deadline.phase} deadline: ${new Date(deadline.expiresAt).toISOString()} · budget ${formatElapsed(deadline.expiresAt - deadline.startedAt)}`;
+  const expires = isoTime(deadline.expiresAt);
+  if (expires === undefined) return "";
+  const budget = deadline.expiresAt - deadline.startedAt;
+  return `${deadline.phase} deadline: ${expires}${isFiniteNumber(budget) ? ` · budget ${formatElapsed(budget)}` : ""}`;
 }
 
 /** Last observed activity stays truthful in old snapshots; successful reports omit it. */
 export function lastActivitySummary(result: ChildResult): string {
   if (result.lastActivityAt === undefined || (!isRunning(result) && !failed(result))) return "";
-  return `last activity: ${new Date(result.lastActivityAt).toISOString()}`;
+  const at = isoTime(result.lastActivityAt);
+  return at === undefined ? "" : `last activity: ${at}`;
 }
 
 /** Content-free activity only; absolute time stays truthful in old snapshots. */

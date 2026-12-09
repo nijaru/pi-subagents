@@ -1,3 +1,4 @@
+/** Parent-facing result schemas, kept off the child execution path; types.ts derives its types from these. */
 import type { StopReason } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { THINKING_LEVELS } from "./types.ts";
@@ -25,6 +26,7 @@ export const UsageSchema = Type.Object({
   totalTokens: Type.Number({ minimum: 0 }),
   cacheWrite1h: Type.Optional(Type.Number({ minimum: 0 })),
   reasoning: Type.Optional(Type.Number({ minimum: 0 })),
+  imageOutput: Type.Optional(Type.Number({ minimum: 0 })),
   cost: Type.Object({ ...usageFields, total: Type.Number({ minimum: 0 }), totalFromProvider: Type.Optional(Type.Boolean()) }, { additionalProperties: false }),
   turns: Type.Integer({ minimum: 0 }),
 }, { additionalProperties: false });

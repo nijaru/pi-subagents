@@ -1,3 +1,4 @@
+/** Pure bounded reduction of child events into visible reports, usage, and content-free activity. No resource ownership or retained reasoning/tool payloads. */
 import type { StopReason } from "@earendil-works/pi-ai";
 import { boundedDiagnostic } from "./bounds.ts";
 import { timeoutSummary, withCredentialHint } from "./reports.ts";

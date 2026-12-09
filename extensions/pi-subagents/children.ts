@@ -1,3 +1,4 @@
+/** Session registry: handles, admission reservation, joins, report collection/retention, and shutdown fencing. Reserves admission, then creates and starts the execution through the supervisor. */
 import { randomInt, randomUUID } from "node:crypto";
 import { truncateOutput } from "./bounds.ts";
 import { MAX_CONCURRENCY, MAX_DIAGNOSTIC_BYTES, MAX_RETAINED_RUNS } from "./limits.ts";
@@ -157,6 +158,7 @@ export class SessionChildren {
       if (child.execution.status !== "finished" || result?.state.status !== "terminal") continue;
       if (child.execution.report.output && !result.output) continue;
       child.collected = true;
+      child.wake = false;
     }
     return value;
   }
@@ -222,7 +224,7 @@ export class SessionChildren {
       if (ready()) { finish(); return; }
       this.changes.add(check);
       signal?.addEventListener("abort", abort, { once: true });
-      if (timeoutMs !== undefined) timer = setTimeout(() => finish(), timeoutMs);
+      if (timeoutMs !== undefined) { timer = setTimeout(() => finish(), timeoutMs); timer.unref?.(); }
     });
   }
 
@@ -232,5 +234,9 @@ export class SessionChildren {
     for (const owner of active) owner.cancel();
     await Promise.all(active.map((owner) => owner.done));
     this.children.clear();
+    // Release pending joins/waits instead of leaving them to their budgets.
+    // Set iteration tolerates the deletions check() itself may perform.
+    for (const check of this.changes) check();
+    this.changes.clear();
   }
 }

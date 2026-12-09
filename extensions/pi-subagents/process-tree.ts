@@ -1,3 +1,4 @@
+/** Orderly process-group shutdown, bounded cleanup, and the POSIX crash guard (death-watchdog.mjs) for protected children. */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { addAbortSignal } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,14 +22,18 @@ function descendantPids(pid: number): number[] | undefined {
     children.set(parentPid, siblings);
   }
   if (!foundRoot) return undefined;
+  // Iterative with a visited set: a deep or cyclic ppid snapshot (pid reuse
+  // during ps) must not overflow the stack or loop before any group kill.
   const result: number[] = [];
-  const visit = (parentPid: number) => {
-    for (const childPid of children.get(parentPid) ?? []) {
-      visit(childPid);
-      result.push(childPid);
-    }
-  };
-  visit(pid);
+  const seen = new Set<number>([pid]);
+  const stack = [...(children.get(pid) ?? [])];
+  while (stack.length) {
+    const childPid = stack.pop()!;
+    if (seen.has(childPid)) continue;
+    seen.add(childPid);
+    result.push(childPid);
+    stack.push(...(children.get(childPid) ?? []));
+  }
   return result;
 }
 

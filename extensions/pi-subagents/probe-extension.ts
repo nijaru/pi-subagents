@@ -1,3 +1,4 @@
+/** Loaded only in configured RPC children. Reports the active tool set through the private readiness handshake (under the shared startup deadline); its guard blocks unselected direct/nested tool calls. No tools of its own. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { PROBE_COMMAND, PROBE_CUSTOM_TYPE, PROBE_DEADLINE_ENV, PROBE_TOKEN_ENV, PROBE_TOOLS_ENV, type ProbeReport } from "./probe-protocol.ts";
 
@@ -8,7 +9,10 @@ import { PROBE_COMMAND, PROBE_CUSTOM_TYPE, PROBE_DEADLINE_ENV, PROBE_TOKEN_ENV, 
  */
 export default function subagentProbe(pi: ExtensionAPI): void {
   let requested: string[] = [];
-  try { requested = JSON.parse(process.env[PROBE_TOOLS_ENV] ?? "[]"); } catch { /* invalid request */ }
+  try {
+    const parsed: unknown = JSON.parse(process.env[PROBE_TOOLS_ENV] ?? "[]");
+    if (Array.isArray(parsed)) requested = parsed.filter((name): name is string => typeof name === "string");
+  } catch { /* invalid request */ }
   const token = process.env[PROBE_TOKEN_ENV] ?? "";
   const deadline = Number(process.env[PROBE_DEADLINE_ENV]);
   const allowed = new Set(requested);

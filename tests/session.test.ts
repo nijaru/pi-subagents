@@ -47,6 +47,29 @@ test("orphaned leases fail closed instead of expiring while an old child may sti
   expect(() => acquireSession(file, "new")).toThrow("verify the old child has stopped");
 });
 
+test.skipIf(process.platform === "win32")("dangling symlink aliases canonicalize to the same lease", () => {
+  const { dir } = fixture();
+  const target = path.join(dir, "real", "session.jsonl");
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const link = path.join(dir, "link.jsonl");
+  fs.symlinkSync(target, link); // Target does not exist yet.
+  expect(canonicalSession(link)).toBe(canonicalSession(target));
+  const release = acquireSession(link, "first");
+  try { expect(() => acquireSession(target, "second")).toThrow("already owned"); } finally { release(); }
+});
+
+test("lease release is idempotent after removal and never unlinks a successor lock", () => {
+  const { file } = fixture();
+  const release = acquireSession(file, "first");
+  const lock = `${canonicalSession(file)}.subagent-lock`;
+  fs.unlinkSync(lock); // Lock removed externally; release must not throw.
+  release();
+  const successor = acquireSession(file, "second");
+  release(); // Stale releaser must not unlink the successor's lock.
+  expect(() => acquireSession(file, "third")).toThrow("already owned");
+  successor();
+});
+
 test.skipIf(process.platform === "win32")("FIFO resume paths are rejected without blocking the parent event loop", async () => {
   const { dir } = fixture();
   const fifo = path.join(dir, "session.fifo");

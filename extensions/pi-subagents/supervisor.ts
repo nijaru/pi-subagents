@@ -1,3 +1,4 @@
+/** Execution owner: a single child's process/RPC lifecycle, watchdog, session lease, deadlines, steering readiness, and cleanup. Completion resolves only after cleanup disposition. */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { boundedDiagnostic } from "./bounds.ts";
@@ -59,7 +60,7 @@ class RpcExecution implements ChildExecution {
   snapshot(): ExecutionSnapshot {
     if (this.lifecycle.phase === "finished") return { status: "finished", report: structuredClone(this.lifecycle.report) };
     return { status: "active", phase: this.lifecycle.phase === "submitting" ? "running" : this.lifecycle.phase,
-      facts: structuredClone({ ...this.facts, ...this.observations.snapshot() }) };
+      facts: structuredClone({ ...this.facts, ...this.observations.snapshot(), stderr: this.rpc?.diagnostics ?? this.facts.stderr }) };
   }
 
   start(onUpdate?: (progress?: string) => void): void {
@@ -193,8 +194,10 @@ class RpcExecution implements ChildExecution {
       if (this.lifecycle.phase !== "stopping") {
         const budget = this.task.executionTimeoutMs ?? processTimeoutMs();
         const invocation = getRpcInvocation(this.task);
-        this.facts.sessionFile = invocation.sessionFile;
-        if (invocation.sessionFile) this.releaseSession = acquireSession(invocation.sessionFile, this.task.id);
+        if (invocation.sessionFile) {
+          this.releaseSession = acquireSession(invocation.sessionFile, this.task.id);
+          this.facts.sessionFile = invocation.sessionFile;
+        }
         const env = childEnvironment(this.task.id, this.task.cwd);
         env[PROBE_TOKEN_ENV] = this.token;
         env[PROBE_TOOLS_ENV] = JSON.stringify(this.task.tools);
@@ -241,18 +244,30 @@ class RpcExecution implements ChildExecution {
       if (!cleanupError) {
         try { this.releaseSession?.(); } catch (error) { cleanupError = `Session ownership release failed: ${error instanceof Error ? error.message : error}`; }
       }
-      const outcome = this.observations.outcome(end);
       // Resource uncertainty does not change the task outcome or its answer.
       // Admission and the session lease remain held by the unconfirmed disposition.
-      const report: ExecutionReport = {
-        ...this.facts, ...this.observations.snapshot(outcome.outcome === "completed" ? "reports" : "history"),
-        stderr: this.rpc?.diagnostics ?? "", ...outcome, finishedAt: Date.now(),
-        cleanup: cleanupError ? { status: "unconfirmed", error: boundedDiagnostic(cleanupError)! } : { status: "confirmed" },
-      };
-      this.lifecycle = { phase: "finished", report };
+      const cleanup = cleanupError ? { status: "unconfirmed" as const, error: boundedDiagnostic(cleanupError)! } : { status: "confirmed" as const };
+      try {
+        const outcome = this.observations.outcome(end);
+        const report: ExecutionReport = {
+          ...this.facts, ...this.observations.snapshot(outcome.outcome === "completed" ? "reports" : "history"),
+          stderr: this.rpc?.diagnostics ?? "", ...outcome, finishedAt: Date.now(), cleanup,
+        };
+        this.lifecycle = { phase: "finished", report };
+        this.completion.resolve(structuredClone(report));
+      } catch (error) {
+        // Assembly failure must never leave `done` pending: the registry slot,
+        // shutdown joins, and close() all wait on it.
+        const report: ExecutionReport = {
+          ...this.facts, stderr: this.rpc?.diagnostics ?? "", outcome: "failed", errorKind: "protocol",
+          errorMessage: boundedDiagnostic(`Child result assembly failed: ${error instanceof Error ? error.message : String(error)}`) ?? "Child result assembly failed.",
+          finishedAt: Date.now(), cleanup,
+        };
+        this.lifecycle = { phase: "finished", report };
+        this.completion.resolve(report);
+      }
       this.wakeReady();
       this.readyWaiters.clear();
-      this.completion.resolve(structuredClone(report));
       this.publish();
       this.onUpdate = undefined;
       this.rpc = undefined; this.child = undefined; this.watchdog = undefined; this.releaseSession = undefined;

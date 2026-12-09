@@ -1,3 +1,4 @@
+/** Extension entry point: tool/argument registration, parent session lifecycle hooks, command dispatch, the /subagents command, and rendering. */
 import * as path from "node:path";
 import { canonicalSession } from "./launch.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -88,7 +89,9 @@ export default function (pi: ExtensionAPI) {
       }
       if (params.command === "steer") {
         const result = await owner.steer(params.id, params.message, signal);
-        return answer("steer", [result], ([view]) => `Steering queued for ${view!.handle ?? view!.id}.`);
+        return answer("steer", [result], ([view]) => view!.state.status === "terminal"
+          ? `${view!.handle ?? view!.id} already finished; collect its report with ${waitCall([view!.handle ?? view!.id])}.`
+          : `Steering queued for ${view!.handle ?? view!.id}.`);
       }
       if (params.command === "wait") {
         return owner.wait(params.ids, params.timeoutMs ?? DEFAULT_WAIT_MS, (results) => presented(outcome("wait", results)), signal);
@@ -99,9 +102,10 @@ export default function (pi: ExtensionAPI) {
       const tools = selectTools(params.tools, activeTools, callableTools);
       const { configured } = childProfile({ tools, fullConfig: params.fullConfig, trustProject: params.trustProject });
       const excludeTools = configured ? excludedChildTools(tools, [...new Set([...activeTools, ...callableTools, ...pi.getAllTools().map((tool) => tool.name)])]) : undefined;
-      const retained = params.resume !== undefined && /^sa-\d+$/.test(params.resume) ? owner.resumeTarget(params.resume) : undefined;
+      const resumeParam = params.resume?.trim();
+      const retained = resumeParam !== undefined && /^sa-\d+$/.test(resumeParam) ? owner.resumeTarget(resumeParam) : undefined;
       const cwd = resolveCwd(ctx.cwd || process.cwd(), params.cwd ?? retained?.cwd);
-      const resume = retained?.sessionFile ?? (params.resume === undefined ? undefined : path.resolve(ctx.cwd, params.resume));
+      const resume = retained?.sessionFile ?? (resumeParam === undefined ? undefined : path.resolve(ctx.cwd, resumeParam));
       const parentSession = ctx.sessionManager.getSessionFile();
       if (resume && parentSession && canonicalSession(resume) === canonicalSession(parentSession)) {
         throw new Error("Cannot resume the active parent session as a child.");

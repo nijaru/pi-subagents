@@ -1,3 +1,4 @@
+/** Completion notices and wakes at active boundaries or in an idle live session. Claim each child's wake intent once; dropped notices never consume reports. */
 import type { AgentBeforeSettleEvent, BoundaryResult, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { SessionChildren } from "./children.ts";
 import { waitCall } from "./reports.ts";
@@ -16,6 +17,7 @@ export class CompletionDelivery {
   private closed = false;
   private idle = false;
   private cancelScheduled?: () => void;
+  private retryMs = 100;
 
   constructor(private readonly children: SessionChildren, private readonly wake: (message: ReturnType<typeof notice>) => void) {}
 
@@ -45,10 +47,16 @@ export class CompletionDelivery {
         return;
       }
       const handles = this.children.takeReadyWakes();
-      if (handles.length) this.wake(notice(handles));
+      if (handles.length) {
+        this.retryMs = 100;
+        // The wake intent is already claimed; a throwing host callback must
+        // not escape the timer/immediate as an uncaught exception.
+        try { this.wake(notice(handles)); } catch { /* Display is best effort; reports stay retrievable. */ }
+      }
     };
     if (retry) {
-      const timer = setTimeout(attempt, 100);
+      const timer = setTimeout(attempt, this.retryMs);
+      this.retryMs = Math.min(this.retryMs * 2, 1_000);
       timer.unref();
       this.cancelScheduled = () => clearTimeout(timer);
     } else {

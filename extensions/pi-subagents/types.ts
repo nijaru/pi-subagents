@@ -1,3 +1,4 @@
+/** Parent-facing types and validators derived from result-schema.ts. */
 import type { Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { Static } from "typebox";
 import type { OutcomeSchema, ChildStateSchema, ChildActivitySchema, UsageSchema, OutputTruncationSchema, ChildResultSchema, SubagentDetailsSchema } from "./result-schema.ts";
@@ -17,10 +18,6 @@ export function isRunning(result: ChildResult): boolean {
 
 export function failed(result: ChildResult): boolean {
   return result.state.status === "terminal" && result.state.outcome !== "completed";
-}
-
-export function outcomeOf(result: ChildResult): AgentOutcome | undefined {
-  return result.state.status === "terminal" ? result.state.outcome : undefined;
 }
 
 export type SubagentDetails = Static<typeof SubagentDetailsSchema>;
@@ -52,20 +49,11 @@ export function addUsage(target: UsageRecord, usage: UsageRecord): void {
   target.cost.totalFromProvider = target.cost.totalFromProvider === true && usage.cost.totalFromProvider === true;
   if (usage.cacheWrite1h !== undefined) target.cacheWrite1h = (target.cacheWrite1h || 0) + usage.cacheWrite1h;
   if (usage.reasoning !== undefined) target.reasoning = (target.reasoning || 0) + usage.reasoning;
+  if (usage.imageOutput !== undefined) target.imageOutput = (target.imageOutput || 0) + usage.imageOutput;
 }
 
 export function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
-}
-
-export function isOutputTruncation(value: unknown): value is OutputTruncation {
-  if (!value || typeof value !== "object") return false;
-  const data = value as OutputTruncation;
-  return typeof data.truncated === "boolean"
-    && Number.isSafeInteger(data.originalBytes) && data.originalBytes >= 0
-    && Number.isSafeInteger(data.retainedBytes) && data.retainedBytes >= 0
-    && data.retainedBytes <= data.originalBytes
-    && (data.truncated || data.retainedBytes === data.originalBytes);
 }
 
 export function isUsage(value: unknown): value is UsageRecord {
@@ -77,7 +65,7 @@ export function isUsage(value: unknown): value is UsageRecord {
   const cost = usage.cost;
   if (!cost || typeof cost !== "object") return false;
   return ["input", "output", "cacheRead", "cacheWrite", "total"].every((key) => nonnegative((cost as Record<string, unknown>)[key]))
-    && ["cacheWrite1h", "reasoning"].every((key) => usage[key] === undefined || nonnegative(usage[key]))
+    && ["cacheWrite1h", "reasoning", "imageOutput"].every((key) => usage[key] === undefined || nonnegative(usage[key]))
     && ((cost as Record<string, unknown>).totalFromProvider === undefined || typeof (cost as Record<string, unknown>).totalFromProvider === "boolean");
 }
 

@@ -1,3 +1,4 @@
+/** Child environment: inherit the ordinary parent environment (no credential-name filtering); replace parent session identity with child identity. */
 import { DEPTH_ENV, RUN_ID_ENV } from "./limits.ts";
 
 /**

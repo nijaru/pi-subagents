@@ -1,3 +1,4 @@
+/** Output/resource bounds: UTF-8-safe truncation and head/tail stderr retention shared by reports and rendering. */
 import { MAX_DIAGNOSTIC_BYTES, MAX_OUTPUT_BYTES, MAX_STDERR_BYTES } from "./limits.ts";
 import type { ChildResult, SubagentDetails } from "./types.ts";
 
@@ -173,6 +174,7 @@ function fitChildResult(result: ChildResult, minimal: ChildResult, maxBytes?: nu
       const text = truncate(value, budget);
       // For report output, a zero-byte prefix fits without adding a field.
       if (key === "output" && !text && value.length > 0) return true;
+      if (!text && value.length === 0) return true;
       return key === "prompt" && value.length > 0 && text.length === 0 ? false : addCandidate(key, text);
     };
     if (tryText(high)) return;
@@ -192,7 +194,8 @@ function fitChildResult(result: ChildResult, minimal: ChildResult, maxBytes?: nu
   addText("stderr", result.stderr, 1024, truncateHeadTail);
   // Paths must fit whole: never return a truncated resume target.
   if (result.sessionFile !== undefined) addCandidate("sessionFile", result.sessionFile);
-  addText("model", result.model, 256);
+  // Model ids are validated to 512 chars; truncating at 256 corrupted the id.
+  addText("model", result.model, 2048);
   if (result.thinking !== undefined) addCandidate("thinking", result.thinking);
   if (result.tools !== undefined) addCandidate("tools", [...result.tools]);
   addCandidate("cwd", result.cwd);

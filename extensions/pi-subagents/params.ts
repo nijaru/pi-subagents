@@ -1,3 +1,4 @@
+/** Command/tool policy: argument schema validation, tool selection, resume/persist rules, and cwd resolution. */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type, type Static } from "typebox";
@@ -114,7 +115,7 @@ export function validateCommand(params: SubagentParams): asserts params is Subag
   if (params.label !== undefined) {
     if (!params.label.trim()) throw new Error("label must not be blank.");
     // oxlint-disable-next-line no-control-regex
-    if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(params.label)) throw new Error("label must be one line without control characters.");
+    if (/[\u0000-\u001f\u007f-\u009f\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]/u.test(params.label)) throw new Error("label must be one line without control or bidi characters.");
   }
   listLimit(params.tools, "tools", 0, 64, 256);
   if (params.tools?.some((name) => !/^[A-Za-z][A-Za-z0-9_.:-]*$/.test(name))) throw new Error("tools must contain valid tool names.");
@@ -131,6 +132,7 @@ export function validateCommand(params: SubagentParams): asserts params is Subag
     if (params.command === "spawn" && params.joinTimeoutMs !== undefined) throw new Error("spawn does not join; joinTimeoutMs is only accepted by run.");
     if (params.model !== undefined && !/^[^/\s]+\/\S+$/.test(params.model.trim())) throw new Error("Child model must use provider/model-id.");
     if (params.cwd !== undefined && !params.cwd.trim()) throw new Error("Working directory must not be blank.");
+    if (params.resume !== undefined && !params.resume.trim()) throw new Error("resume must not be blank.");
   } else {
     if (params.prompt !== undefined || params.label !== undefined || params.tools !== undefined || params.model !== undefined || params.thinking !== undefined || params.cwd !== undefined || params.executionTimeoutMs !== undefined || params.startupTimeoutMs !== undefined || params.joinTimeoutMs !== undefined || params.persist !== undefined || params.resume !== undefined || params.trustProject !== undefined || params.fullConfig !== undefined || params.wake !== undefined) throw new Error(`${params.command} does not accept child creation or join options.`);
     if (params.command === "wait") {

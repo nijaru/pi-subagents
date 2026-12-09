@@ -1,3 +1,4 @@
+/** RPC invocation arguments, canonical session paths, workspace checks, and exclusive cooperative session leases. */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,7 +6,7 @@ import { getAgentDir, getPackageDir } from "@earendil-works/pi-coding-agent";
 import type { ChildTask } from "./execution.ts";
 import { childProfile } from "./launch-profile.ts";
 
-export function findOnPath(name: string): string | undefined {
+function findOnPath(name: string): string | undefined {
   for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
     if (!directory) continue;
     const candidate = path.resolve(directory, name);
@@ -28,10 +29,16 @@ function nodeRuntime(): string {
 
 /** Canonicalize existing files and the directory of a not-yet-created session. */
 export function canonicalSession(file: string): string {
-  const absolute = path.resolve(file);
-  try { return fs.realpathSync.native(absolute); } catch {
-    return path.join(fs.realpathSync.native(path.dirname(absolute)), path.basename(absolute));
+  let current = path.resolve(file);
+  // Resolve dangling final-component symlinks too: preserving the link while
+  // resolving an existing target would give one session two lease paths.
+  for (let hop = 0; hop < 8; hop++) {
+    try { return fs.realpathSync.native(current); } catch {
+      try { current = path.resolve(path.dirname(current), fs.readlinkSync(current)); }
+      catch { break; }
+    }
   }
+  return path.join(fs.realpathSync.native(path.dirname(current)), path.basename(current));
 }
 
 function sessionCwd(file: string): string | undefined {
@@ -114,7 +121,15 @@ export function acquireSession(file: string, runId: string): () => void {
   let released = false;
   return () => {
     if (released) return;
-    fs.unlinkSync(lock);
     released = true;
+    let current: string;
+    try { current = fs.readFileSync(lock, "utf8"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return; // Already gone: release is idempotent.
+      throw error;
+    }
+    // Never unlink a successor's lock if ours was removed and re-acquired.
+    if (!current.includes(runId)) return;
+    fs.unlinkSync(lock);
   };
 }

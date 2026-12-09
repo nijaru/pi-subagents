@@ -29,6 +29,16 @@ test("zero billed records still contribute to aggregate provenance", () => {
   }
 });
 
+test("image output tokens are summed and validated", () => {
+  const total = emptyUsage();
+  addUsage(total, { ...usage(true), imageOutput: 3 });
+  addUsage(total, { ...usage(true), imageOutput: 4 });
+  expect(total.imageOutput).toBe(7);
+  expect(isUsage(total)).toBe(true);
+  expect(Check(UsageSchema, total)).toBe(true);
+  expect(isUsage({ ...usage(), imageOutput: -1 })).toBe(false);
+});
+
 test("usage validation rejects malformed billing provenance", () => {
   expect(isUsage(usage(true))).toBe(true);
   expect(isUsage(usage())).toBe(true);

@@ -1,3 +1,4 @@
+/** Bounded visible assistant-text history: completed answers retained across steering/follow-ups (newest-first for successes), tool-use narration excluded, partial work retained for failures. */
 import type { StopReason } from "@earendil-works/pi-ai";
 import { truncateOutput, utf8Prefix } from "./bounds.ts";
 import { MAX_OUTPUT_BYTES, MAX_PROTOCOL_LINE_BYTES } from "./limits.ts";

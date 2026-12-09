@@ -1,3 +1,4 @@
+/** Bounded JSONL framing, pending requests, correlated responses, acceptance uncertainty, event delivery, and stderr retention over an already-owned child process. */
 import type { ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import type { JsonAgentSessionEvent, RpcCommand, RpcExtensionUIRequest, RpcExtensionUIResponse, RpcResponse } from "@earendil-works/pi-coding-agent";
@@ -34,6 +35,7 @@ export class ChildRpc {
   private queuedBytes = 0;
   private closed = false;
   private trailing = "";
+  private trailingBytes = 0;
   private discarding = false;
   private previewing = true;
   private stderr = "";
@@ -106,7 +108,9 @@ export class ChildRpc {
       done(new RpcCommandError("Child RPC stdin is not writable; command was not sent.", "not_sent"));
       return;
     }
-    const line = `${JSON.stringify(record)}\n`;
+    let line: string;
+    try { line = `${JSON.stringify(record)}\n`; }
+    catch { done(new RpcCommandError("Child RPC record could not be serialized; command was not sent.", "not_sent")); return; }
     const bytes = Buffer.byteLength(line);
     if (this.queuedBytes + bytes > MAX_RPC_WRITE_BYTES) {
       done(new RpcCommandError("Child RPC write budget exhausted; command was not sent.", "not_sent"));
@@ -167,6 +171,7 @@ export class ChildRpc {
         continue;
       }
       this.trailing += segment;
+      this.trailingBytes += Buffer.byteLength(segment);
       if (this.previewing) {
         const prefix = '{"type":"agent_end"';
         if (this.trailing.length < prefix.length && newline < 0) return;
@@ -174,20 +179,23 @@ export class ChildRpc {
           // Pi serializes type first. agent_end repeats unused run history;
           // discard it before parsing, including across stream chunks.
           this.trailing = "";
+          this.trailingBytes = 0;
           if (newline < 0) { this.discarding = true; return; }
           this.previewing = true;
           continue;
         }
         this.previewing = false;
       }
-      if (Buffer.byteLength(this.trailing) > MAX_PROTOCOL_LINE_BYTES) {
+      if (this.trailingBytes > MAX_PROTOCOL_LINE_BYTES) {
         this.fail(new Error("Child RPC emitted an oversized protocol record."));
         this.trailing = "";
+        this.trailingBytes = 0;
         return;
       }
       if (newline < 0) return;
       this.line(this.trailing);
       this.trailing = "";
+      this.trailingBytes = 0;
       this.previewing = true;
     }
   }

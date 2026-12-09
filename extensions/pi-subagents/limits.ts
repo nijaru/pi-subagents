@@ -1,3 +1,4 @@
+/** Canonical resource limits and timeout budgets. These constants are the source of truth; docs summarize them. */
 /** Maximum active children owned by one parent session. Admission rejects; it never queues unbounded work. */
 export const MAX_CONCURRENCY = 4;
 export const MAX_RETAINED_RUNS = 32;

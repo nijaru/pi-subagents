@@ -200,6 +200,10 @@ describe("steering, persistence, and trust policy", () => {
     for (const persist of [true, false]) expect(() => validateCommand({ command: "run", prompt: "x", persist, resume: "s.jsonl" })).toThrow("mutually exclusive");
     expect(() => validateCommand({ command: "run", prompt: "x", trustProject: true } as any)).not.toThrow();
   });
+  test("rejects blank resume and bidi labels", () => {
+    expect(() => validateCommand({ command: "run", prompt: "x", resume: "   " })).toThrow("resume");
+    expect(() => validateCommand({ command: "run", prompt: "x", label: "sa\u202Eevil" })).toThrow("label");
+  });
 });
 
 

@@ -1,3 +1,4 @@
+/** One startup transaction for every child under one absolute deadline, with no model work: model/effort selection and verification; exact tool readiness (probe) only for configured children. */
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ChildTask } from "./execution.ts";
 import { childProfile } from "./launch-profile.ts";
@@ -28,7 +29,12 @@ export async function prepareChild(rpc: ChildRpc, task: ChildTask, readiness: Pr
     if (!Array.isArray(commands) || !commands.some((command) => command.name === PROBE_COMMAND && command.source === "extension")) throw new Error("Child probe extension is unavailable.");
     const response = await rpc.request({ type: "prompt", message: `/${PROBE_COMMAND}` }, remaining());
     if (response.data?.disposition !== "handled") throw new Error("Child probe command was not handled.");
-    const report = await readiness;
+    // The readiness promise is normally resolved by the supervisor's startup
+    // timer; race it here too so this transaction's absolute deadline holds
+    // even without that side effect.
+    let readinessTimer: ReturnType<typeof setTimeout> | undefined;
+    const report = await Promise.race([readiness, new Promise<undefined>((resolve) => { readinessTimer = setTimeout(() => resolve(undefined), remaining()); })])
+      .finally(() => { if (readinessTimer) clearTimeout(readinessTimer); });
     if (!report) throw new Error("Child probe ended without readiness.");
     const missing = task.tools.filter((tool) => !report.tools.includes(tool));
     if (missing.length) throw new Error(`Requested child tools are unavailable: ${missing.join(", ")}`);

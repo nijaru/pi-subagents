@@ -1,3 +1,4 @@
+/** Built-in-only (lean) vs configured child selection, and POSIX crash-guard eligibility for a task. */
 import type { ChildTask } from "./execution.ts";
 
 export const BUILTIN_READ_TOOLS = ["read", "grep", "find", "ls"] as const;
