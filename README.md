@@ -147,6 +147,10 @@ RPC preserves the normal Pi CLI runtime while supporting steering and session co
 
 `0.0.x` is pre-release: tool schema and result shape are not promised across patch releases.
 
+- **0.0.26**:
+  - Harden child lifecycle, RPC framing, session leases, and process-tree cleanup after adversarial review; pending joins/waits are released on shutdown and report publication cannot hang.
+  - Rendering and reporting tolerate malformed or legacy results (missing/non-string content, corrupt timestamps, bidi controls) and retain long model ids whole.
+  - Usage now includes optional provider-supplied `imageOutput` tokens.
 - **0.0.25**:
   - Background completions can wake an idle parent. Completion notices and `status` show how to collect unread reports, even after parent compaction.
   - Batch waits prioritize answer text and leave reports unread if their answers are omitted entirely.
