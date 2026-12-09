@@ -18,35 +18,22 @@ Stay on `0.0.x`: bump only the patch component when preparing an authorized rele
 
 ## Ownership and contracts
 
-- `extensions/pi-subagents/index.ts`: registration, parent session lifecycle, command dispatch, completion notices, rendering.
-- `execution.ts`: immutable launch specifications, execution-owner interface, lifecycle snapshots, terminal reports, and cleanup disposition.
-- `children.ts`: handles, admission, joins, report collection, retention, and shutdown fencing.
-- `delivery.ts`: non-consuming handle notices at active boundaries or in an idle live session. Claim each child's wake intent once; dropped notices never consume reports.
-- `supervisor.ts`: one execution owns its lifecycle, process/RPC, watchdog, session lease, deadlines, and steering readiness. Its completion resolves after cleanup disposition; no session registry here.
-- `startup.ts`: model/effort validation, plus tool readiness only for configured children.
-- `launch-profile.ts`: built-in-only vs configured launch and crash-guard selection.
-- `observations.ts`: pure bounded event reduction for visible reports, usage, and content-free activity; no resource ownership or retained assistant message payloads.
-- `rpc.ts`: bounded JSONL framing, pending requests and queued write bytes, correlated typed responses, acceptance uncertainty, event delivery, and stderr retention over an already-owned process.
-- `launch.ts`: CLI arguments, canonical session paths, workspace checks, and exclusive cooperative session leases.
-- `probe-extension.ts`, `probe-protocol.ts`: loaded only in children. A private readiness command appends one typed custom session entry within the shared startup deadline, and a tool-call guard blocks direct/nested calls outside the requested allowlist. Public extension API only; no tools.
-- `process-tree.ts`: orderly shutdown, bounded cleanup, and the POSIX crash guard for protected children.
-- `env.ts`: ordinary environment inheritance with parent session identity removed and child identity set.
-- `params.ts`: command/tool policy, tool selection, resume/persist validation, and cwd resolution.
-- `response.ts`: one budgeted view for model text, structured results, and renderer details.
-- `reports.ts`: text formatting of that view, including recovery paths and cleanup warnings; no independent report excerpt selection.
-- `result-schema.ts`, `types.ts`: parent-facing schema, schema-derived types, snapshots, usage, and validators.
-- `transcript.ts`: bounded visible assistant-text history; successful results retain completed answers across steering/follow-ups, excluding tool-use narration; failures retain partial work across messages.
-- `bounds.ts`, `limits.ts`, `render.ts`: output/resource bounds and TUI rendering.
-- `tests/`: deterministic fake-RPC lifecycle tests plus a real Pi CLI/public-protocol integration test with a local mock provider.
+Sources live in `extensions/pi-subagents/`; each module header states its role — read it before editing that file. Load-bearing boundaries:
+
+- Only the execution owner (`execution.ts`, `supervisor.ts`) mutates runtime lifecycle, process/RPC state, deadlines, and leases. The registry (`children.ts`) projects detached snapshots and owns handles, admission, joins, and report collection; it does not start executions.
+- `rpc.ts` owns bounded JSONL framing over an already-owned process; `launch.ts` owns CLI arguments, canonical session paths, and workspace checks.
+- Probe files (`probe-extension.ts`, `probe-protocol.ts`) and `death-watchdog.mjs` (spawned by `process-tree.ts`) load only in children. Public extension API only; no tools. The tool-call guard blocks direct/nested calls outside the requested allowlist.
+- `response.ts` is the one budgeted report view; `reports.ts` and `render.ts` only format it, with no independent excerpt selection. `observations.ts` and `transcript.ts` are pure bounded reductions: no resource ownership and no retained assistant payloads beyond bounded visible text.
+- `startup.ts` validation and exact tool readiness apply only to configured children (`launch-profile.ts` selects built-in-only vs configured launch).
 
 Children are leaves. Do not add a second scheduler, profile/workflow framework, recursive delegation, tmux dependency, or persistent supervisor daemon without an explicit product decision. `steer` is the supported mid-run control; persisted sessions support later `resume`.
 
 Tool calls may execute in parallel. Reserve admission before starting an execution or invoking callbacks, and through confirmed cleanup, not merely assistant output or leader exit. Cleanup uncertainty keeps its slot and lease reserved even after report collection; it must not erase the primary task outcome. Multi-child waits use one deadline, wake on any selected completion, and acknowledge only returned terminal reports; detach listeners on completion, expiry, or cancellation. Only explicit `run`/`wait`/`stop` retrieval acknowledges reports after budgeting; a terminal report with all of its retained answer text omitted stays unread. Notices and `status` never acknowledge reports. Session shutdown fences notifications before aborting and joining children.
 
-Default to active built-in read tools, no ambient extensions or MCP, and no saved conversation. Use the exact tool probe and nested-tool restrictions only for configured children. Do not bypass child restrictions. Keep usage on the child report and TUI rows compact. Tool allowlists are not sandboxes; concurrent writers need separate worktrees.
+Use the exact tool probe and nested-tool restrictions only for configured children. Do not bypass child restrictions. Keep usage on the child report and TUI rows compact. Tool allowlists are not sandboxes; concurrent writers need separate worktrees.
 
 Hold persisted-session leases through cleanup, including for newly created sessions. Never reclaim an orphaned lease by time or PID alone; ordinary Pi processes do not honor these cooperative leases. Reject the active parent session as a resume target.
 
-Preserve bounded output/protocol framing, truthful truncation metadata, meaningful failure states (including `incomplete`), startup protection, opt-in execution deadlines, and process-tree cleanup. Drain buffered stdout before classifying an unexpected exit. Steering joins the child's readiness outcome, not a separate polling deadline. A configured execution timeout or cancellation outranks assistant outcomes. Execution is unlimited by default; only explicit task/environment limits arm a deadline. Clear startup timer/metadata at submission. Initial prompt acknowledgment may include model-backed preflight; do not impose a separate control timeout on it. RPC mode cannot show the project-trust prompt; `trustProject` is the explicit one-shot `--approve`, and parent trust is not inherited. Disarm pending wakes on abort or final failure, not on an error Pi can still retry. Expose an explicit disarm command for already-idle parents. Never wake a replaced or closed session, and never evict unread reports. Only the execution owner mutates runtime lifecycle; the registry projects detached snapshots and owns collection. A cancelled foreground join still joins cleanup after its join budget expires. RPC cancellation after a write has unknown acceptance; never replay automatically.
+Preserve meaningful failure states (including `incomplete`) and truthful truncation metadata. Drain buffered stdout before classifying an unexpected exit. Steering joins the child's readiness outcome, not a separate polling deadline. A configured execution timeout or cancellation outranks assistant outcomes. Initial prompt acknowledgment may include model-backed preflight; do not impose a separate control timeout on it. RPC mode cannot show the project-trust prompt; `trustProject` is the explicit one-shot `--approve`, and parent trust is not inherited. Disarm pending wakes on abort or final failure, not on an error Pi can still retry. Expose an explicit disarm command for already-idle parents. Never wake a replaced or closed session, and never evict unread reports. A cancelled foreground join still joins cleanup after its join budget expires. RPC cancellation after a write has unknown acceptance; never replay automatically.
 
 Pi 1.3.0 is the minimum supported host; development dependencies pin the current test target. The child requires a Node/npm Pi installation and the `pi` CLI, not a standalone binary. Keep host-provided peer ranges at `*` per Pi's package contract.
