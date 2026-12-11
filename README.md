@@ -147,6 +147,7 @@ RPC preserves the normal Pi CLI runtime while supporting steering and session co
 
 `0.0.x` is pre-release: tool schema and result shape are not promised across patch releases.
 
+- **0.0.27**: If a child closes RPC stdout before settlement, the parent reports failure and starts cleanup even when the process stays alive and no execution deadline is set. A buffered settlement still counts.
 - **0.0.26**:
   - Harden child lifecycle, RPC framing, session leases, and process-tree cleanup after adversarial review; pending joins/waits are released on shutdown and report publication cannot hang.
   - Rendering and reporting tolerate malformed or legacy results (missing/non-string content, corrupt timestamps, bidi controls) and retain long model ids whole.

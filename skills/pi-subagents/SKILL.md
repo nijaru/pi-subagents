@@ -62,6 +62,8 @@ Failed `run`/`wait` reports are tool errors. Unconfirmed cleanup is also a tool 
 
 On timeout or failure, inspect retained output, timing, and saved history before choosing recovery. `deadline` records the effective phase cutoff; activity never extends it. `lastActivityAt` and live `activity`/`currentTool` distinguish model, thinking, text, tool, Pi retry, and compaction observations without exposing private payloads. Neither silence nor activity proves a stall or useful progress; deadline expiry does not establish its cause.
 
+If RPC stdout closes before settlement, the child fails even without an execution deadline. Check the retained output and cleanup status before retrying; a partial answer does not establish completion.
+
 Before continuing interrupted mutations, reconcile workspace/external effects. `interruption` records observed activity and tool starts without observed ends, not a complete effects ledger. A tool may apply a mutation without saving its result; missing or synthetic results do not prove failure. Resume is not rollback and never justifies blind replay. Undelivered steering queues are not saved history; inspect the conversation and reconcile effects before deciding whether an instruction needs resending.
 
 ## Limits and retention

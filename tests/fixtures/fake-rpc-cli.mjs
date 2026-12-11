@@ -99,6 +99,12 @@ function emitTask() {
     send({ type: "entry_appended", entry: { type: "compaction", usage } });
     send({ type: "compaction_end", result: { usage } });
   }
+  if (scenario === "stdout-eof") {
+    // Leave the process reading stdin, but make further RPC events impossible.
+    send({ type: "message_end", message: message("last visible answer") });
+    process.stdout.end();
+    return;
+  }
   if (scenario === "exit") { process.exit(1); }
   if (scenario === "fail") {
     send({ type: "message_end", message: message("", "error") });
@@ -214,6 +220,10 @@ input.on("line", (line) => {
     }
     scenario = /SCENARIO=([a-z-]+)/.exec(command.message)?.[1] ?? "ok";
     fs.writeFileSync(".fake-rpc-prompt", command.message);
+    if (scenario === "preflight-eof") {
+      process.stdout.end();
+      return;
+    }
     send({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
     setTimeout(emitTask, 5);
     return;

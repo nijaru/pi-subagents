@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { boundedDiagnostic } from "./bounds.ts";
 import { childEnvironment } from "./env.ts";
 import { RUNNING_PROGRESS_TEXT, processTimeoutMs, startupTimeoutMs } from "./limits.ts";
-import { cleanupChild, spawnDeathWatchdog, waitForWatchdogReady, type DeathWatchdog } from "./process-tree.ts";
+import { cleanupChild, hasExited, spawnDeathWatchdog, waitForWatchdogReady, type DeathWatchdog } from "./process-tree.ts";
 import { emptyUsage } from "./types.ts";
 import { PROBE_CUSTOM_TYPE, PROBE_DEADLINE_ENV, PROBE_TOKEN_ENV, PROBE_TOOLS_ENV, type ProbeReport } from "./probe-protocol.ts";
 import { acquireSession, getRpcInvocation } from "./launch.ts";
@@ -204,6 +204,11 @@ class RpcExecution implements ChildExecution {
         env[PROBE_DEADLINE_ENV] = String(this.facts.startedAt + this.startupBudget);
         const child = this.child = this.runtime.spawn(invocation.command, invocation.args, { cwd: this.task.cwd, env, shell: false, detached: true, stdio: ["pipe", "pipe", "pipe"] });
         this.rpc = new ChildRpc(child, (event) => this.event(event), (error) => this.fail(error));
+        // EOF can arrive without process exit, even before prompt acknowledgement.
+        // After draining, no settlement can still arrive. A prior stop wins.
+        void this.rpc.drained.then(() => {
+          if (!hasExited(child)) this.fail(new Error("Child RPC stdout closed before completion."));
+        });
         child.once("error", (error) => this.fail(new Error(`Child RPC process error: ${error.message}`)));
         child.once("exit", (code, signal) => {
           // Buffered terminal stdout outranks an unexpected-exit diagnosis.

@@ -328,7 +328,8 @@ describe("public RPC child host", () => {
     const result = await run(task(dir, { prompt: "SCENARIO=exit" }));
     expect(result.outcome).toBe("failed");
     expect(result.errorKind).toBe("protocol");
-    expect(result.errorMessage).toContain("exited before completion");
+    // The OS can deliver pipe EOF before the process exit notification.
+    expect(result.errorMessage).toMatch(/Child RPC (?:exited|stdout closed) before completion/);
   });
 
   test("invocation uses the selected Pi CLI and exact model/tools", () => {
@@ -561,6 +562,15 @@ test.each([
   expect(result.outcome).not.toBe("completed");
   expect((await run(task(dir, { resume: session }))).outcome).toBe("completed");
 });
+
+test.each(["preflight-eof", "stdout-eof"])("lost stdout fails an unlimited child without waiting for exit (%s)", async (scenario) => {
+  // Bound the regression itself: cancellation is not the expected outcome.
+  const result = await run(task(tempDir(), { prompt: `SCENARIO=${scenario}` }), AbortSignal.timeout(3_000));
+  expect(result).toMatchObject({ outcome: "failed", errorKind: "protocol", cleanup: { status: "confirmed" } });
+  expect(result.errorMessage).toContain("stdout closed");
+  expect(result.deadline).toBeUndefined();
+  if (scenario === "stdout-eof") expect(result.output).toBe("last visible answer");
+}, 10_000);
 
 test("drains buffered terminal records when the child exits immediately", async () => {
   const result = await run(task(tempDir(), { prompt: "SCENARIO=exit-final" }));
