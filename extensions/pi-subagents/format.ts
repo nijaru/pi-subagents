@@ -1,0 +1,139 @@
+/** Bounded text helpers and report formatting. One inline view; large output spills to a file. */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { MAX_ERROR_BYTES, MAX_INLINE_OUTPUT_BYTES, MAX_STDERR_BYTES } from "./limits.ts";
+import { failed, type ChildResult } from "./types.ts";
+
+/** Return a UTF-8 prefix without splitting a code point. */
+export function utf8Prefix(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
+  let low = 0;
+  let high = value.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (Buffer.byteLength(value.slice(0, middle), "utf8") <= maxBytes) low = middle;
+    else high = middle - 1;
+  }
+  if (low > 0 && low < value.length) {
+    const last = value.charCodeAt(low - 1);
+    if (last >= 0xd800 && last <= 0xdbff) low--;
+  }
+  return value.slice(0, low);
+}
+
+/** Return a UTF-8 suffix without splitting a code point. */
+function utf8Suffix(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
+  let low = 0;
+  let high = value.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (Buffer.byteLength(value.slice(middle), "utf8") <= maxBytes) high = middle;
+    else low = middle + 1;
+  }
+  if (low > 0 && low < value.length) {
+    const first = value.charCodeAt(low);
+    if (first >= 0xdc00 && first <= 0xdfff) low++;
+  }
+  return value.slice(low);
+}
+
+const HEAD_TAIL_MARKER = "\n…[truncated]…\n";
+
+export function truncateHeadTail(value: string, maxBytes = MAX_STDERR_BYTES): string {
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
+  const markerBytes = Buffer.byteLength(HEAD_TAIL_MARKER, "utf8");
+  if (maxBytes <= markerBytes) return utf8Prefix(value, maxBytes);
+  const budget = maxBytes - markerBytes;
+  const head = utf8Prefix(value, Math.ceil(budget / 2));
+  const tail = utf8Suffix(value, budget - Buffer.byteLength(head, "utf8"));
+  return head + HEAD_TAIL_MARKER + tail;
+}
+
+export function boundedError(value: string | undefined, maxBytes = MAX_ERROR_BYTES): string | undefined {
+  return value === undefined ? undefined : truncateHeadTail(value, maxBytes);
+}
+
+/** Inline output capped at 40 KiB; anything larger spills to a readable file. */
+export function finalizeOutput(text: string, id: string): { output: string; outputFile?: string } {
+  const totalBytes = Buffer.byteLength(text, "utf8");
+  if (totalBytes <= MAX_INLINE_OUTPUT_BYTES) return { output: text };
+  const dir = path.join(os.tmpdir(), "pi-subagents");
+  const file = path.join(dir, `${id}-${Date.now()}.md`);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, text, { mode: 0o600 });
+  } catch {
+    // Spilling is best effort; the bounded inline text still reports the truncation.
+    const output = truncateHeadTail(text, MAX_INLINE_OUTPUT_BYTES);
+    return { output };
+  }
+  const prefix = utf8Prefix(text, Math.max(0, MAX_INLINE_OUTPUT_BYTES - 1024));
+  const keptBytes = Buffer.byteLength(prefix, "utf8");
+  const marker = `\n\n[Output truncated: kept ${keptBytes} of ${totalBytes} bytes. Full output: ${file}]`;
+  const output = `${prefix}${marker}`;
+  if (Buffer.byteLength(output, "utf8") <= MAX_INLINE_OUTPUT_BYTES) return { output, outputFile: file };
+  return { output: prefix, outputFile: file };
+}
+
+export function withCredentialHint(message: string): string {
+  return /No API key|Invalid API key|No models match pattern|API key.*not found/i.test(message)
+    ? `${message}\n\nHint: Children inherit the parent process environment and load their own Pi credentials/configuration.`
+    : message;
+}
+
+export function formatElapsed(elapsedMs: number): string {
+  if (elapsedMs < 1000) return `${Math.round(elapsedMs)}ms`;
+  if (elapsedMs < 10_000) return `${(elapsedMs / 1000).toFixed(1).replace(/\.0$/, "")}s`;
+  const totalSeconds = Math.floor(elapsedMs / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) return `${minutes}m ${seconds}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function duration(result: ChildResult): string {
+  if (!Number.isFinite(result.startedAt)) return "";
+  const end = Number.isFinite(result.finishedAt) ? result.finishedAt! : Date.now();
+  return formatElapsed(Math.max(0, end - result.startedAt));
+}
+
+function header(result: ChildResult): string {
+  const label = result.label ? ` "${result.label}"` : "";
+  const elapsed = result.status === "running" ? `${duration(result)} elapsed` : duration(result);
+  const details = [elapsed, result.model].filter(Boolean).join(" · ");
+  return `${result.id}${label} [${result.status}]${details ? ` · ${details}` : ""}`;
+}
+
+export function summaryLine(result: ChildResult): string {
+  const line = header(result);
+  if (result.status === "running" && result.activity) {
+    return `${line} · ${result.activity}${result.currentTool ? ` (${result.currentTool})` : ""}`;
+  }
+  return line;
+}
+
+export function reportText(result: ChildResult): string {
+  const lines = [summaryLine(result)];
+  if (failed(result)) {
+    if (result.error) lines.push(`Error: ${result.error}`);
+    if (result.output) lines.push(`Partial output:\n${result.output}`);
+  } else if (result.status === "running") {
+    if (result.output) lines.push(result.output);
+  } else {
+    lines.push(result.output || "(no output)");
+  }
+  if (result.sessionFile) {
+    lines.push(`Session: ${result.sessionFile}`);
+  }
+  return lines.join("\n");
+}
+
+export function statusText(results: readonly ChildResult[]): string {
+  if (!results.length) return "No retained children.";
+  return results.map(summaryLine).join("\n");
+}

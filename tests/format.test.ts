@@ -1,0 +1,110 @@
+import { expect, test } from "bun:test";
+import * as fs from "node:fs";
+import { ChildEvents } from "../extensions/pi-subagents/events.ts";
+import { finalizeOutput, reportText, summaryLine, truncateHeadTail, utf8Prefix, withCredentialHint } from "../extensions/pi-subagents/format.ts";
+import { renderChildNotice, renderChildResult, stripTerminalControls } from "../extensions/pi-subagents/render.ts";
+import { MAX_INLINE_OUTPUT_BYTES } from "../extensions/pi-subagents/limits.ts";
+import type { ChildResult } from "../extensions/pi-subagents/types.ts";
+
+const baseResult = (patch: Partial<ChildResult> = {}): ChildResult => ({
+  id: "sa-1", status: "completed", output: "ANSWER", startedAt: 1000, finishedAt: 2000, ...patch,
+});
+
+test("UTF-8 helpers never split code points", () => {
+  expect(utf8Prefix("界🙂abc", 4)).toBe("界");
+  expect(utf8Prefix("界🙂abc", 5)).toBe("界");
+  expect(utf8Prefix("界🙂abc", 8)).toBe("界🙂a");
+  const tail = truncateHeadTail("HEAD" + "x".repeat(200) + "TAIL", 40);
+  expect(tail.startsWith("HEAD")).toBe(true);
+  expect(tail.endsWith("TAIL")).toBe(true);
+  expect(tail).toContain("[truncated]");
+  expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(40);
+});
+
+test("large output spills to a readable file with a bounded inline preview", () => {
+  const small = finalizeOutput("small", "sa-small");
+  expect(small).toEqual({ output: "small" });
+  const big = "界🙂".repeat(30_000);
+  const result = finalizeOutput(big, "sa-big");
+  expect(result.outputFile).toBeDefined();
+  expect(fs.readFileSync(result.outputFile!, "utf8")).toBe(big);
+  expect(Buffer.byteLength(result.output)).toBeLessThanOrEqual(MAX_INLINE_OUTPUT_BYTES);
+  expect(result.output).toContain("[Output truncated:");
+  const marker = `Full output: ${result.outputFile}`;
+  expect(result.output).toContain(marker);
+  fs.rmSync(result.outputFile!, { force: true });
+});
+
+test("report text renders completed, failed, running, and session states", () => {
+  expect(summaryLine(baseResult())).toBe("sa-1 [completed] · 1s");
+  expect(summaryLine(baseResult({ label: "review", model: "fixture/model", startedAt: 0, finishedAt: 250 }))).toBe('sa-1 "review" [completed] · 250ms · fixture/model');
+  expect(summaryLine(baseResult({ status: "running", finishedAt: undefined, activity: "tool", currentTool: "read", startedAt: Date.now() }))).toContain("[running]");
+  expect(summaryLine(baseResult({ status: "running", finishedAt: undefined, activity: "tool", currentTool: "read", startedAt: Date.now() }))).toContain("tool (read)");
+  expect(reportText(baseResult({ label: "review" }))).toContain("ANSWER");
+  expect(reportText(baseResult({ status: "failed", output: "PARTIAL", error: "provider died" }))).toContain("Error: provider died");
+  expect(reportText(baseResult({ status: "failed", output: "PARTIAL", error: "provider died" }))).toContain("Partial output:\nPARTIAL");
+  expect(reportText(baseResult({ sessionFile: "/tmp/s.jsonl" }))).toContain("Session: /tmp/s.jsonl");
+  expect(withCredentialHint("No API key")).toContain("Hint:");
+});
+
+test("stream reduces to final answer, excludes tool narration, and aggregates usage", () => {
+  const events = new ChildEvents();
+  const usage = { input: 4, output: 2, cacheRead: 1, cacheWrite: 0, totalTokens: 7, cost: { input: 0.1, output: 0.2, cacheRead: 0.05, cacheWrite: 0, total: 0.35 } };
+  events.accept({ type: "turn_start" } as any);
+  events.accept({ type: "message_start", message: { role: "assistant", content: [] } } as any);
+  events.accept({ type: "message_update", usage, assistantMessageEvent: { type: "text_start", contentIndex: 0 } } as any);
+  events.accept({ type: "message_update", usage, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hello " } } as any);
+  events.accept({ type: "message_update", usage, assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "hello world" } } as any);
+  events.accept({ type: "message_end", message: { role: "assistant", content: "hello world", stopReason: "stop", usage } } as any);
+  const outcome = events.finish({ kind: "settled" }, "");
+  expect(outcome.status).toBe("completed");
+  expect(outcome.output).toBe("hello world");
+  expect(outcome.usage?.input).toBe(4);
+  expect(outcome.usage?.turns).toBe(1);
+});
+
+test("outcome preserves partial streaming text and truthful failure states", () => {
+  const aborted = new ChildEvents();
+  aborted.accept({ type: "message_start", message: { role: "assistant", content: [] } } as any);
+  aborted.accept({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "PART" } } as any);
+  const cancelled = aborted.finish({ kind: "cancelled" }, "");
+  expect(cancelled).toMatchObject({ status: "cancelled", output: "PART" });
+  expect(cancelled.error).toContain("cancelled");
+
+  const length = new ChildEvents();
+  length.accept({ type: "message_end", message: { role: "assistant", content: "PARTIAL", stopReason: "length" } } as any);
+  expect(length.finish({ kind: "settled" }, "").status).toBe("incomplete");
+
+  const provider = new ChildEvents();
+  provider.accept({ type: "message_end", message: { role: "assistant", content: "", stopReason: "error", errorMessage: "Invalid API key" } } as any);
+  const failed = provider.finish({ kind: "settled" }, "");
+  expect(failed.status).toBe("failed");
+  expect(failed.error).toContain("Hint:");
+
+  const empty = new ChildEvents();
+  empty.accept({ type: "message_end", message: { role: "assistant", content: "", stopReason: "stop" } } as any);
+  expect(empty.finish({ kind: "settled" }, "").status).toBe("failed");
+
+  const withStderr = new ChildEvents();
+  expect(withStderr.finish({ kind: "failure", message: "boom" }, "stderr line").error).toContain("stderr line");
+});
+
+test("last completed answer wins after a tool-use narration turn", () => {
+  const events = new ChildEvents();
+  events.accept({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "NARRATION" }, { type: "toolCall", id: "c", name: "read", arguments: {} }], stopReason: "toolUse" } } as any);
+  events.accept({ type: "tool_execution_start", toolName: "read" } as any);
+  expect(events.activity).toBe("tool");
+  events.accept({ type: "tool_execution_end", toolName: "read" } as any);
+  events.accept({ type: "message_end", message: { role: "assistant", content: "FINAL", stopReason: "stop" } } as any);
+  const outcome = events.finish({ kind: "settled" }, "");
+  expect(outcome).toMatchObject({ status: "completed", output: "FINAL" });
+});
+
+test("render strips terminal controls and summarizes details", () => {
+  expect(stripTerminalControls("\u001b[31mred\u001b[0m\u202E")).toBe("red");
+  const result = baseResult({ label: "review" });
+  const component = renderChildResult({ content: [{ type: "text", text: "ANSWER" }], details: { results: [result] }, isError: false } as any, { expanded: false });
+  expect(component.render(120).join("\n")).toContain("sa-1 [completed]");
+  const notice = renderChildNotice({ content: "Subagent report:\nANSWER", details: { results: [result] } } as any, { expanded: false, outputPad: 0 } as any, {} as any);
+  expect(notice?.render(120).join("\n")).toContain("sa-1 [completed]");
+});

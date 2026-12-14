@@ -1,26 +1,62 @@
-/** Parent-facing types and validators derived from result-schema.ts. */
-import type { Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { Static } from "typebox";
-import type { OutcomeSchema, ChildStateSchema, ChildActivitySchema, UsageSchema, OutputTruncationSchema, ChildResultSchema, SubagentDetailsSchema } from "./result-schema.ts";
+/** Parent-facing result types, usage accumulation, and shared message helpers. */
+import type { Message, ModelThinkingLevel, Usage } from "@earendil-works/pi-ai";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ModelThinkingLevel[];
-export type AgentOutcome = Static<typeof OutcomeSchema>;
-export type ChildState = Static<typeof ChildStateSchema>;
-export type ChildActivity = Static<typeof ChildActivitySchema>;
-export type UsageSummary = Static<typeof UsageSchema>;
-export type UsageRecord = Omit<UsageSummary, "turns">;
-export type OutputTruncation = Static<typeof OutputTruncationSchema>;
-export type ChildResult = Static<typeof ChildResultSchema>;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export type ChildStatus = "running" | "completed" | "failed" | "cancelled" | "incomplete";
+export type ChildActivity = "model" | "thinking" | "text" | "tool" | "retry" | "compaction";
+
+export interface UsageSummary extends Usage {
+  turns: number;
+}
+
+/** Immutable launch specification for one child execution. */
+export interface ChildTask {
+  readonly id: string;
+  readonly prompt: string;
+  readonly label?: string;
+  readonly cwd: string;
+  readonly tools: readonly string[];
+  readonly model?: string;
+  readonly thinking?: ThinkingLevel;
+  readonly persist?: boolean;
+  readonly resume?: string;
+  readonly trustProject?: boolean;
+  readonly fullConfig?: boolean;
+}
+
+/** One bounded view of a child, for tool results, notifications, and status. */
+export interface ChildResult {
+  id: string;
+  label?: string;
+  status: ChildStatus;
+  output?: string;
+  error?: string;
+  outputFile?: string;
+  sessionFile?: string;
+  model?: string;
+  thinking?: ThinkingLevel;
+  tools?: string[];
+  cwd?: string;
+  startedAt: number;
+  finishedAt?: number;
+  activity?: ChildActivity;
+  currentTool?: string;
+  usage?: UsageSummary;
+}
+
+export interface SubagentDetails {
+  results: ChildResult[];
+}
 
 export function isRunning(result: ChildResult): boolean {
-  return result.state.status === "running";
+  return result.status === "running";
 }
 
 export function failed(result: ChildResult): boolean {
-  return result.state.status === "terminal" && result.state.outcome !== "completed";
+  return result.status === "failed" || result.status === "cancelled" || result.status === "incomplete";
 }
-
-export type SubagentDetails = Static<typeof SubagentDetailsSchema>;
 
 export function emptyUsage(): UsageSummary {
   return {
@@ -29,13 +65,12 @@ export function emptyUsage(): UsageSummary {
     cacheRead: 0,
     cacheWrite: 0,
     totalTokens: 0,
-    // Neutral element: the aggregate is billed only if every added record is.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: true },
     turns: 0,
   };
 }
 
-export function addUsage(target: UsageRecord, usage: UsageRecord): void {
+export function addUsage(target: UsageSummary, usage: Usage): void {
   target.input += usage.input || 0;
   target.output += usage.output || 0;
   target.cacheRead += usage.cacheRead || 0;
@@ -46,7 +81,7 @@ export function addUsage(target: UsageRecord, usage: UsageRecord): void {
   target.cost.cacheRead += usage.cost?.cacheRead || 0;
   target.cost.cacheWrite += usage.cost?.cacheWrite || 0;
   target.cost.total += usage.cost?.total || 0;
-  target.cost.totalFromProvider = target.cost.totalFromProvider === true && usage.cost.totalFromProvider === true;
+  target.cost.totalFromProvider = target.cost.totalFromProvider === true && usage.cost?.totalFromProvider === true;
   if (usage.cacheWrite1h !== undefined) target.cacheWrite1h = (target.cacheWrite1h || 0) + usage.cacheWrite1h;
   if (usage.reasoning !== undefined) target.reasoning = (target.reasoning || 0) + usage.reasoning;
   if (usage.imageOutput !== undefined) target.imageOutput = (target.imageOutput || 0) + usage.imageOutput;
@@ -56,17 +91,17 @@ export function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-export function isUsage(value: unknown): value is UsageRecord {
+export function isUsage(value: unknown): value is Usage {
   if (!value || typeof value !== "object") return false;
   const usage = value as Record<string, unknown>;
-  const nonnegative = (value: unknown) => isFiniteNumber(value) && value >= 0;
-  const numericKeys = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"];
-  if (!numericKeys.every((key) => nonnegative(usage[key]))) return false;
+  const nonnegative = (candidate: unknown) => isFiniteNumber(candidate) && candidate >= 0;
+  if (!["input", "output", "cacheRead", "cacheWrite", "totalTokens"].every((key) => nonnegative(usage[key]))) return false;
   const cost = usage.cost;
   if (!cost || typeof cost !== "object") return false;
-  return ["input", "output", "cacheRead", "cacheWrite", "total"].every((key) => nonnegative((cost as Record<string, unknown>)[key]))
-    && ["cacheWrite1h", "reasoning", "imageOutput"].every((key) => usage[key] === undefined || nonnegative(usage[key]))
-    && ((cost as Record<string, unknown>).totalFromProvider === undefined || typeof (cost as Record<string, unknown>).totalFromProvider === "boolean");
+  const costs = cost as Record<string, unknown>;
+  if (!["input", "output", "cacheRead", "cacheWrite", "total"].every((key) => nonnegative(costs[key]))) return false;
+  if (!["cacheWrite1h", "reasoning", "imageOutput"].every((key) => usage[key] === undefined || nonnegative(usage[key]))) return false;
+  return costs.totalFromProvider === undefined || typeof costs.totalFromProvider === "boolean";
 }
 
 export function textFromMessage(message: Message): string {
@@ -74,7 +109,8 @@ export function textFromMessage(message: Message): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
-    .filter((part): part is { type: "text"; text: string } => part !== null && typeof part === "object" && part.type === "text" && typeof part.text === "string")
+    .filter((part): part is { type: "text"; text: string } =>
+      part !== null && typeof part === "object" && part.type === "text" && typeof part.text === "string")
     .map((part) => part.text)
     .join("\n");
 }

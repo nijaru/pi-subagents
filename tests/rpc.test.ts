@@ -34,7 +34,7 @@ test("correlates out-of-order responses and removes cancelled command waits", as
   try {
     const one = f.rpc.request({ type: "get_state" });
     const controller = new AbortController();
-    const cancelled = f.rpc.request({ type: "get_commands" }, 1000, controller.signal);
+    const cancelled = f.rpc.request({ type: "get_commands" }, controller.signal);
     const two = f.rpc.request({ type: "get_state" });
     controller.abort();
     await expect(cancelled).rejects.toThrow("cancelled");
@@ -65,7 +65,7 @@ test("abandoned response waits cannot bypass backpressured write budgets", async
   const rpc = new ChildRpc({ stdin, stdout, stderr } as unknown as ChildProcess, () => {}, () => {});
   try {
     const signal = new AbortController();
-    const pending = rpc.request({ type: "steer", message: "x".repeat(MAX_RPC_WRITE_BYTES - 256) }, 1000, signal.signal);
+    const pending = rpc.request({ type: "steer", message: "x".repeat(MAX_RPC_WRITE_BYTES - 256) }, signal.signal);
     signal.abort();
     await expect(pending).rejects.toMatchObject({ acceptance: "unknown" });
     await expect(rpc.request({ type: "steer", message: "x".repeat(512) })).rejects.toMatchObject({ acceptance: "not_sent" });
@@ -78,11 +78,11 @@ test("a lost steering acknowledgment reports uncertainty without resending appli
     const signal = new AbortController();
     let applied = 0;
     f.stdin.on("data", () => { applied++; signal.abort(); });
-    await expect(f.rpc.request({ type: "steer", message: "change focus" }, 1000, signal.signal))
+    await expect(f.rpc.request({ type: "steer", message: "change focus" }, signal.signal))
       .rejects.toMatchObject({ acceptance: "unknown", message: expect.stringContaining("Do not resend automatically") });
     expect(applied).toBe(1);
     expect(f.commands).toHaveLength(1);
-    await expect(f.rpc.request({ type: "steer", message: "must not send" }, 1000, signal.signal))
+    await expect(f.rpc.request({ type: "steer", message: "must not send" }, signal.signal))
       .rejects.toMatchObject({ acceptance: "not_sent" });
     expect(f.commands).toHaveLength(1);
   } finally { f.close(); }

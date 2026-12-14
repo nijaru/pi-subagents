@@ -1,28 +1,24 @@
-/** TUI rendering of budgeted tool results. */
+/** TUI rendering of subagent tool results and completion reports. */
 import { stripVTControlCharacters } from "node:util";
 import type { AgentToolResult, MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, type Component } from "@earendil-works/pi-tui";
-import { Check } from "typebox/value";
-import { truncateOutput } from "./bounds.ts";
-import { MAX_OUTPUT_BYTES, MAX_RETAINED_RUNS } from "./limits.ts";
-import { ChildResultSchema } from "./result-schema.ts";
+import { utf8Prefix } from "./format.ts";
+import { MAX_INLINE_OUTPUT_BYTES } from "./limits.ts";
 import type { ChildResult, SubagentDetails } from "./types.ts";
 
 export function stripTerminalControls(value: string): string {
-  // Also drop bidi controls/marks: U+202E et al. can reorder a rendered row
-  // to spoof handles or status.
   return stripVTControlCharacters(value).replace(/[^\P{Cc}\t\n]/gu, "").replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
 }
 
 function oneLine(value: string, limit = 320): string {
-  return truncateOutput(stripTerminalControls(value).replace(/\s+/g, " ").trim(), limit);
+  return utf8Prefix(stripTerminalControls(value).replace(/\s+/g, " ").trim(), limit);
 }
 
 function summary(child: ChildResult): string {
-  const name = oneLine(child.handle ?? child.id.slice(0, 8));
-  const state = child.state.status === "running" ? child.phase ?? "running" : child.state.outcome;
-  const cleanup = child.cleanup?.status === "unconfirmed" ? " · cleanup unconfirmed" : "";
-  return `${name} [${state}]${child.unread ? " · unread" : ""}${child.label ? ` · ${oneLine(child.label)}` : ""}${cleanup}`;
+  const name = oneLine(child.id);
+  const state = child.status === "running" && child.activity ? `running · ${child.activity}` : child.status;
+  const tool = child.status === "running" && child.currentTool ? ` (${oneLine(child.currentTool, 64)})` : "";
+  return `${name} [${state}${tool}]${child.label ? ` · ${oneLine(child.label)}` : ""}`;
 }
 
 export function childListText(results: readonly ChildResult[]): string {
@@ -33,10 +29,20 @@ function lines(rows: string[]): Component {
   return { render: (width) => rows.map((row) => truncateToWidth(row, width)), invalidate() {} };
 }
 
+function resultsFrom(details: unknown): ChildResult[] {
+  const raw = (details as { results?: unknown } | undefined)?.results;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is ChildResult =>
+    item !== null && typeof item === "object" && typeof (item as ChildResult).id === "string" && typeof (item as ChildResult).status === "string");
+}
+
 export function renderChildCall(args: Record<string, unknown>, theme: Theme): Component {
-  const command = typeof args.command === "string" ? ` ${oneLine(args.command, 32)}` : "";
+  const name = typeof args.action === "string"
+    ? `subagent_control ${oneLine(args.action, 32)}`
+    : `subagent${args.background === true ? " · background" : ""}`;
   const label = typeof args.label === "string" ? ` · ${oneLine(args.label)}` : "";
-  return lines([theme.fg("toolTitle", `subagent${command}${label}`)]);
+  const id = typeof args.id === "string" ? ` · ${oneLine(args.id, 64)}` : "";
+  return lines([theme.fg("toolTitle", `${name}${label}${id}`)]);
 }
 
 export function renderChildResult(result: AgentToolResult<SubagentDetails>, { expanded }: { expanded: boolean }): Component {
@@ -44,12 +50,17 @@ export function renderChildResult(result: AgentToolResult<SubagentDetails>, { ex
   const entry = Array.isArray(content) ? content[0] : undefined;
   const rawText = entry?.type === "text" && typeof entry.text === "string" ? entry.text
     : typeof content === "string" ? content : "(no output)";
-  const text = truncateOutput(stripTerminalControls(rawText), MAX_OUTPUT_BYTES);
+  const text = utf8Prefix(stripTerminalControls(rawText), MAX_INLINE_OUTPUT_BYTES);
   if (expanded) return new Text(text, 0, 0);
-  // Older saved tool results can lack structured details.
-  const children = Array.isArray(result.details?.results) ? result.details.results.slice(0, MAX_RETAINED_RUNS) : [];
-  return lines(children.length && children.every((child) => Check(ChildResultSchema, child)) ? children.map(summary) : [oneLine(text)]);
+  const children = resultsFrom(result.details);
+  return lines(children.length ? children.map(summary) : [oneLine(text)]);
 }
 
-export const renderChildNotice: MessageRenderer = (message, { outputPad }) =>
-  new Text(typeof message.content === "string" ? oneLine(message.content, 4096) : "Child results ready; use subagent wait.", outputPad, 0);
+export const renderChildNotice: MessageRenderer = (message, { expanded, outputPad }) => {
+  const children = resultsFrom(message.details);
+  if (!expanded && children.length) {
+    return new Text(children.map(summary).join("\n"), outputPad, 0);
+  }
+  const text = typeof message.content === "string" ? message.content : "Subagent report ready.";
+  return new Text(utf8Prefix(stripTerminalControls(text), MAX_INLINE_OUTPUT_BYTES), outputPad, 0);
+};

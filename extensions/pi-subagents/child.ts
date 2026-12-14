@@ -1,0 +1,257 @@
+/** Sole owner of one child RPC process: launch, events, steering, cancellation, cleanup, and final result. */
+import { spawn, type ChildProcess } from "node:child_process";
+import { ChildEvents, type ChildEnd } from "./events.ts";
+import { boundedError, finalizeOutput } from "./format.ts";
+import { childEnvironment, getRpcInvocation, type RpcInvocation } from "./launch.ts";
+import { ChildRpc, type ChildEvent } from "./rpc.ts";
+import type { ChildResult, ChildTask } from "./types.ts";
+
+export interface ChildRun {
+  readonly done: Promise<ChildResult>;
+  cancel(): void;
+  steer(message: string, signal?: AbortSignal): Promise<void>;
+  snapshot(): ChildResult;
+}
+
+interface ReadyWaiter {
+  resolve(): void;
+  reject(error: Error): void;
+}
+
+type Phase = "starting" | "submitting" | "running" | "stopping" | "finished";
+
+export function startChild(task: ChildTask, handle: string): ChildRun {
+  const run = new RpcChildRun(task, handle);
+  run.start();
+  return run;
+}
+
+class RpcChildRun implements ChildRun {
+  private readonly events = new ChildEvents();
+  private readonly completion = Promise.withResolvers<ChildResult>();
+  private readonly ended = Promise.withResolvers<undefined>();
+  private readonly readyWaiters = new Set<ReadyWaiter>();
+  private readonly startedAt = Date.now();
+  private phase: Phase = "starting";
+  private endInfo?: ChildEnd;
+  private child?: ChildProcess;
+  private rpc?: ChildRpc;
+  private invocation?: RpcInvocation;
+  private finalResult?: ChildResult;
+  private started = false;
+
+  readonly done = this.completion.promise;
+
+  constructor(private readonly task: ChildTask, private readonly handle: string) {}
+
+  start(): void {
+    if (this.started) throw new Error("Child execution has already started.");
+    this.started = true;
+    void this.execute();
+  }
+
+  snapshot(): ChildResult {
+    if (this.finalResult) return structuredClone(this.finalResult);
+    const activity = this.events.activity;
+    const currentTool = this.events.currentTool;
+    return {
+      id: this.handle,
+      ...(this.task.label ? { label: this.task.label } : {}),
+      status: "running",
+      startedAt: this.startedAt,
+      ...(this.task.model ? { model: this.task.model } : {}),
+      ...(this.task.thinking ? { thinking: this.task.thinking } : {}),
+      tools: [...this.task.tools],
+      cwd: this.task.cwd,
+      ...(activity ? { activity } : {}),
+      ...(currentTool ? { currentTool } : {}),
+    };
+  }
+
+  cancel(): void {
+    this.end({ kind: "cancelled" });
+  }
+
+  async steer(message: string, signal?: AbortSignal): Promise<void> {
+    if (this.phase === "stopping" || this.phase === "finished" || this.endInfo) {
+      throw new Error("Child is no longer running.");
+    }
+    await this.waitReady(signal);
+    if (this.phase !== "running" || !this.rpc) throw new Error("Child is no longer running.");
+    const response = await this.rpc.request({ type: "steer", message: `Steering instruction:\n\n${message}` }, signal);
+    if (response.data?.disposition !== "queued") throw new Error("Child handled steering without queuing it.");
+  }
+
+  private waitReady(signal?: AbortSignal): Promise<void> {
+    if (this.phase === "running") return Promise.resolve();
+    if (this.phase === "stopping" || this.phase === "finished") return Promise.reject(new Error("Child is no longer running."));
+    if (signal?.aborted) return Promise.reject(new Error("Steering cancelled; child continues."));
+    return new Promise((resolve, reject) => {
+      const waiter: ReadyWaiter = {
+        resolve: () => { finish(); resolve(); },
+        reject: (error) => { finish(); reject(error); },
+      };
+      const abort = () => { finish(); reject(new Error("Steering cancelled; child continues.")); };
+      const finish = () => {
+        this.readyWaiters.delete(waiter);
+        signal?.removeEventListener("abort", abort);
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      this.readyWaiters.add(waiter);
+    });
+  }
+
+  private wakeReady(): void {
+    for (const waiter of this.readyWaiters) waiter.resolve();
+    this.readyWaiters.clear();
+  }
+
+  private fail(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this.end({ kind: "failure", message: boundedError(message) ?? "Child RPC failed." });
+  }
+
+  /** First terminal cause wins; later failures/cancellations are ignored. */
+  private end(info: ChildEnd): void {
+    if (this.phase === "stopping" || this.phase === "finished") return;
+    this.phase = "stopping";
+    this.endInfo = info;
+    this.rpc?.close();
+    for (const waiter of this.readyWaiters) waiter.reject(new Error("Child is no longer running."));
+    this.readyWaiters.clear();
+    this.ended.resolve(undefined);
+  }
+
+  private handleEvent(event: ChildEvent): void {
+    if (this.phase === "stopping" || this.phase === "finished") return;
+    switch (event.type) {
+      case "extension_ui_request":
+        if (["select", "confirm", "input", "editor"].includes(event.method)) {
+          this.rpc?.respond({ type: "extension_ui_response", id: event.id, cancelled: true });
+        }
+        return;
+      case "extension_error":
+        this.rpc?.diagnostic(`\nChild extension error (${event.event ?? "unknown"}): ${event.error ?? "unknown"}`);
+        return;
+      case "agent_settled":
+        // Extensions may run model work during startup; only our submitted task settles here.
+        if (this.phase === "starting") return;
+        this.end(event.aborted ? { kind: "cancelled", message: "Child aborted." } : { kind: "settled" });
+        return;
+    }
+    // Startup extension work precedes our prompt and is not task output.
+    if (this.phase === "starting") return;
+    this.events.accept(event);
+  }
+
+  private async initialize(): Promise<void> {
+    const invocation = this.invocation = getRpcInvocation(this.task);
+    const env = childEnvironment(this.task.id, this.task.cwd, this.task.tools);
+    const child = this.child = spawn(invocation.command, invocation.args, {
+      cwd: this.task.cwd, env, shell: false, detached: true, stdio: ["pipe", "pipe", "pipe"],
+    });
+    const rpc = this.rpc = new ChildRpc(child, (event) => this.handleEvent(event), (error) => this.fail(error));
+    // EOF can arrive without process exit, even before prompt acknowledgment.
+    void rpc.drained.then(() => {
+      if (!hasExited(child)) this.fail(new Error("Child RPC stdout closed before completion."));
+    });
+    child.once("error", (error) => this.fail(new Error(`Child RPC process error: ${error.message}`)));
+    child.once("exit", (code, signal) => {
+      // Buffered terminal events outrank an unexpected-exit diagnosis.
+      void drain(rpc).then(() => this.fail(new Error(`Child RPC exited before completion (code=${code ?? "null"} signal=${signal ?? "null"}).`)));
+    });
+    this.phase = "submitting";
+    const response = await rpc.request({ type: "prompt", message: `Task:\n\n${this.task.prompt}` });
+    if (this.phase !== "submitting") return;
+    if (response.data?.disposition !== "started") throw new Error("Child did not start the submitted task.");
+    this.phase = "running";
+    this.wakeReady();
+  }
+
+  private async execute(): Promise<void> {
+    try {
+      await this.initialize();
+    } catch (error) {
+      this.fail(error);
+    }
+    await this.ended.promise;
+    const child = this.child;
+    const rpc = this.rpc;
+    rpc?.close();
+    await stopProcess(child);
+    const outcome = this.events.finish(this.endInfo ?? { kind: "failure", message: "Child ended without a settlement." }, rpc?.diagnostics ?? "");
+    const finalized = finalizeOutput(outcome.output, this.handle);
+    const result: ChildResult = {
+      id: this.handle,
+      ...(this.task.label ? { label: this.task.label } : {}),
+      status: outcome.status,
+      output: finalized.output,
+      ...(finalized.outputFile ? { outputFile: finalized.outputFile } : {}),
+      ...(outcome.error ? { error: outcome.error } : {}),
+      ...(this.invocation?.sessionFile ? { sessionFile: this.invocation.sessionFile } : {}),
+      ...(this.task.model ? { model: this.task.model } : {}),
+      ...(this.task.thinking ? { thinking: this.task.thinking } : {}),
+      tools: [...this.task.tools],
+      cwd: this.task.cwd,
+      startedAt: this.startedAt,
+      finishedAt: Date.now(),
+      ...(outcome.usage ? { usage: outcome.usage } : {}),
+    };
+    this.finalResult = result;
+    this.phase = "finished";
+    this.rpc = undefined;
+    this.child = undefined;
+    this.completion.resolve(structuredClone(result));
+  }
+}
+
+function hasExited(child: ChildProcess): boolean {
+  return !child.pid || child.exitCode !== null || child.signalCode !== null;
+}
+
+function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (hasExited(child)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); child.off("exit", done); resolve(); };
+    const timer = setTimeout(done, timeoutMs);
+    child.once("exit", done);
+    if (hasExited(child)) done();
+  });
+}
+
+async function drain(rpc: ChildRpc): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([rpc.drained, new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_000); })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (!child.pid) return;
+  if (process.platform === "win32") return;
+  try { process.kill(-child.pid, signal); }
+  catch {
+    try { child.kill(signal); } catch { /* Already gone. */ }
+  }
+}
+
+async function stopProcess(child: ChildProcess | undefined): Promise<void> {
+  if (!child || hasExited(child)) return;
+  // EOF lets the child Pi RPC runtime abort and dispose its own hooks/children.
+  try { child.stdin?.end(); } catch { /* Already closed. */ }
+  await waitForExit(child, 2_000);
+  if (hasExited(child)) return;
+  if (process.platform === "win32") {
+    const tree = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+    tree.once("error", () => {});
+    await waitForExit(child, 2_000);
+    return;
+  }
+  signalGroup(child, "SIGTERM");
+  await waitForExit(child, 2_000);
+  if (hasExited(child)) return;
+  signalGroup(child, "SIGKILL");
+  await waitForExit(child, 1_000);
+}

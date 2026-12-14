@@ -1,10 +1,16 @@
-/** RPC invocation arguments, canonical session paths, workspace checks, and exclusive cooperative session leases. */
+/** Child CLI invocation, session paths, workspace checks, and child environment. */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir } from "@earendil-works/pi-coding-agent";
-import type { ChildTask } from "./execution.ts";
-import { childProfile } from "./launch-profile.ts";
+import { DEPTH_ENV, RUN_ID_ENV, TOOLS_ENV } from "./limits.ts";
+import { childProfile } from "./params.ts";
+import type { ChildTask } from "./types.ts";
+
+export const MCP_RESOURCE_TOOLS = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"] as const;
+export function isMcpTool(name: string): boolean {
+  return name.startsWith("mcp__") || (MCP_RESOURCE_TOOLS as readonly string[]).includes(name);
+}
 
 function findOnPath(name: string): string | undefined {
   for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -27,41 +33,56 @@ function nodeRuntime(): string {
   return node;
 }
 
-/** Canonicalize existing files and the directory of a not-yet-created session. */
+/** Resolve an existing path through symlinks; a new file resolves against its real directory. */
 export function canonicalSession(file: string): string {
-  let current = path.resolve(file);
-  // Resolve dangling final-component symlinks too: preserving the link while
-  // resolving an existing target would give one session two lease paths.
-  for (let hop = 0; hop < 8; hop++) {
-    try { return fs.realpathSync.native(current); } catch {
-      try { current = path.resolve(path.dirname(current), fs.readlinkSync(current)); }
-      catch { break; }
-    }
-  }
-  return path.join(fs.realpathSync.native(path.dirname(current)), path.basename(current));
+  const resolved = path.resolve(file);
+  try { return fs.realpathSync.native(resolved); }
+  catch { return path.join(fs.realpathSync.native(path.dirname(resolved)), path.basename(resolved)); }
 }
 
 function sessionCwd(file: string): string | undefined {
-  // Opening a FIFO synchronously would freeze the parent before any deadline
-  // or cancellation handler can run. Validate the opened descriptor, not only
-  // the path, so replacement between stat/open cannot bypass the check.
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {
-    if (!fs.fstatSync(fd).isFile()) throw new Error(`Child session must be a regular file: ${file}`);
-    const buffer = Buffer.alloc(64 * 1024);
-    const length = fs.readSync(fd, buffer, 0, buffer.length, 0);
+    const fd = fs.openSync(file, fs.constants.O_RDONLY);
     try {
+      if (!fs.fstatSync(fd).isFile()) throw new Error(`Child session must be a regular file: ${file}`);
+      const buffer = Buffer.alloc(64 * 1024);
+      const length = fs.readSync(fd, buffer, 0, buffer.length, 0);
       const header = JSON.parse(buffer.toString("utf8", 0, length).split("\n", 1)[0] ?? "");
       return header?.type === "session" && typeof header.cwd === "string" ? header.cwd : undefined;
-    } catch { return undefined; }
-  } finally { fs.closeSync(fd); }
+    } finally { fs.closeSync(fd); }
+  } catch {
+    return undefined;
+  }
+}
+
+/** Child environment: inherit configuration; replace parent session identity with child identity. */
+export function childEnvironment(childRunId: string, cwd: string, tools: readonly string[]): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, PWD: cwd, [DEPTH_ENV]: "1", [RUN_ID_ENV]: childRunId, [TOOLS_ENV]: JSON.stringify(tools) };
+  for (const key of ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_MODEL", "PI_PROVIDER", "PI_REASONING_LEVEL", "PI_INTERCOM_SESSION_ID", "PI_SUBAGENT_PASSTHROUGH_ENV"]) {
+    delete env[key];
+  }
+  return env;
+}
+
+export function isChildProcess(): boolean {
+  const depth = process.env[DEPTH_ENV];
+  return depth !== undefined && depth !== "0";
 }
 
 export interface RpcInvocation {
   command: string;
   args: string[];
-  protectOnParentDeath: boolean;
   sessionFile?: string;
+}
+
+/** Unselected tools that configured extensions/codemode must not reach. */
+export function excludedChildTools(selected: readonly string[]): string[] {
+  const excluded = new Set<string>(["subagent", "subagent_control"]);
+  if (!selected.some(isMcpTool)) {
+    excluded.add("mcp__*");
+    for (const name of MCP_RESOURCE_TOOLS) excluded.add(name);
+  }
+  return [...excluded];
 }
 
 export function getRpcInvocation(task: ChildTask): RpcInvocation {
@@ -69,10 +90,11 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
     ? path.resolve(process.env.PI_SUBAGENT_CLI)
     : path.join(getPackageDir(), "dist", "cli.js");
   if (!fs.existsSync(cli)) throw new Error("Child RPC host requires an installed Pi CLI (dist/cli.js).");
+  const { configured } = childProfile(task.tools, task.fullConfig, task.trustProject);
   const args = [cli, "--mode", "rpc"];
-  const { configured, protectOnParentDeath } = childProfile(task);
-  if (configured) args.push("--extension", fileURLToPath(new URL("./probe-extension.ts", import.meta.url)));
+  if (configured) args.push("--extension", fileURLToPath(new URL("./guard.ts", import.meta.url)));
   else args.push("--no-extensions", "--no-mcp");
+
   let sessionFile: string | undefined;
   if (task.resume !== undefined) {
     if (!fs.existsSync(task.resume)) throw new Error(`Child session to resume does not exist: ${task.resume}`);
@@ -89,47 +111,16 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     sessionFile = canonicalSession(path.join(root, `${task.id}.jsonl`));
   }
+
   if (sessionFile) args.push("--session", sessionFile);
   else args.push("--no-session");
   args.push("--name", task.id);
+
   if (task.tools.length) args.push("--tools", task.tools.join(","));
   else args.push("--no-tools");
-  if (configured && task.excludeTools?.length) args.push("--exclude-tools", task.excludeTools.join(","));
+  if (configured) args.push("--exclude-tools", excludedChildTools(task.tools).join(","));
   if (task.model) args.push("--model", task.model);
   if (task.thinking) args.push("--thinking", task.thinking);
   if (task.trustProject) args.push("--approve");
-  return { command: nodeRuntime(), args, protectOnParentDeath, sessionFile };
-}
-
-/**
- * Cooperative, fail-closed ownership across subagent parents. Never expire a
- * lease on a timer or reclaim it by PID: a crashed parent can leave a child
- * briefly alive, and PIDs can be reused. Recovery is explicit after checking
- * that the old child is gone. Ordinary Pi sessions do not honor this lock.
- */
-export function acquireSession(file: string, runId: string): () => void {
-  const lock = `${canonicalSession(file)}.subagent-lock`;
-  let fd: number;
-  try { fd = fs.openSync(lock, "wx", 0o600); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    throw new Error(`Child session is already owned: ${file}. Lock: ${lock}. If its parent crashed, verify the old child has stopped before removing the lock.`);
-  }
-  try { fs.writeFileSync(fd, JSON.stringify({ parentPid: process.pid, runId })); }
-  catch (error) { fs.unlinkSync(lock); throw error; }
-  finally { fs.closeSync(fd); }
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    let current: string;
-    try { current = fs.readFileSync(lock, "utf8"); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return; // Already gone: release is idempotent.
-      throw error;
-    }
-    // Never unlink a successor's lock if ours was removed and re-acquired.
-    if (!current.includes(runId)) return;
-    fs.unlinkSync(lock);
-  };
+  return { command: nodeRuntime(), args, ...(sessionFile ? { sessionFile } : {}) };
 }

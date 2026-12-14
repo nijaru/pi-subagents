@@ -1,6 +1,6 @@
 # pi-subagents
 
-Pi extension for task-first delegation to fresh child Pi processes over the public RPC protocol. One tool exposes `run`, `spawn`, `status`, `wait`, `stop`, and `steer`.
+Pi extension for task-first delegation to fresh child Pi processes over the public RPC protocol. Two tools: `subagent` (blocking by default, optional background) and `subagent_control` (`status`, `send`, `stop`).
 
 ## Stack and checks
 
@@ -10,7 +10,7 @@ TypeScript, Bun. Pi loads the extension directly; no build step.
 bun run check
 ```
 
-Tests use deterministic fake RPC plus real Pi processes against local mock providers — no live model calls. Keep `README.md` and `skills/pi-subagents/SKILL.md` in sync with behavior changes in the same change. Release through the manual `publish` workflow, never from a working tree. Verify the packed artifact with `npm pack`, extract it, and run a real delegation before dispatching.
+Tests use deterministic fake RPC children plus real Pi parent/child processes against local mock Chat Completions endpoints — no live model calls. Keep `README.md` and `skills/pi-subagents/SKILL.md` in sync with behavior changes in the same change. Release through the manual `publish` workflow, never from a working tree. Verify the packed artifact with `npm pack`, extract it, and run a real delegation before dispatching.
 
 ## Versioning
 
@@ -20,20 +20,25 @@ Stay on `0.0.x`; bump only the patch component on an authorized release, and put
 
 Sources live in `extensions/pi-subagents/`; each module header states its role — read it before editing that file. Load-bearing boundaries:
 
-- Only the execution owner (`execution.ts`, `supervisor.ts`) mutates runtime lifecycle, process/RPC state, deadlines, and leases. The registry (`children.ts`) reserves admission, then creates and starts the execution through the supervisor; it owns handles, joins, and report collection and projects detached snapshots.
-- `rpc.ts` owns bounded JSONL framing over an already-owned process; `launch.ts` owns CLI arguments, canonical session paths, workspace checks, and cooperative leases.
-- Probe files (`probe-extension.ts`, `probe-protocol.ts`) and `death-watchdog.mjs` (spawned by `process-tree.ts`) load only in children. Public extension API only; no tools. Readiness is reported under the shared startup deadline. The tool-call guard blocks direct/nested calls outside the requested allowlist.
-- `response.ts` is the one budgeted report view; `reports.ts` and `render.ts` only format it, with no independent excerpt selection. `observations.ts` and `transcript.ts` are pure bounded reductions (no resource ownership); activity metadata is content-free, and the transcript retains completed visible answers across steering/follow-ups, excluding tool-use narration.
-- `startup.ts` is one startup transaction under one absolute deadline for every child (model/effort selection and verification, no model work); exact tool readiness via the probe applies only to configured children (`launch-profile.ts` selects built-in-only vs configured launch).
+- `manager.ts` owns the session registry: handles, admission (4 active), retention (32 finished entries), foreground joins, steering/resume dispatch, background notification hooks, and shutdown fencing. It reserves admission before creating a child and decrements only after cleanup.
+- `child.ts` is the sole owner of one child process and its RPC state: launch, event reduction, readiness, steering, cancellation, cleanup, and final result. Completion resolves only after process cleanup. No exposed timeout budgets.
+- `rpc.ts` owns bounded JSONL framing over an already-owned process: 16 MiB line cap, unused `agent_end` history skipped before parsing, pending request cap, and a bounded stderr diagnostic. It must not parse unbounded records.
+- `launch.ts` owns CLI arguments, lean vs configured profile, canonical session paths, session workspace checks, child environment (parent session identity removed, leaf depth set, tool allowlist carried), and session creation. No lock files.
+- `params.ts` owns structural TypeBox schemas, runtime validation, tool selection, and cwd resolution. `childProfile` selects `--no-extensions --no-mcp` only for built-in read-only/reasoning tasks.
+- `guard.ts` loads only in configured children and blocks direct or nested `tool_call` events outside the requested allowlist. It is the boundary for configured nested tools; `--exclude-tools` also excludes delegation tools and unselected MCP reach. Explicit tools are not a sandbox.
+- `events.ts` is a pure bounded reduction of child RPC events into final answer, status, usage, and content-free activity. It owns no resources or timers. Completed output is the final assistant answer (`stop`), excluding tool-use narration; failures/cancellations retain bounded partial visible text.
+- `format.ts` is the single bounded text view: UTF-8-safe truncation, 40 KiB inline output cap, spill to a file for larger output, bounded error/stderr, and report/status formatting.
+- `index.ts` registers tools, validates arguments, batches background completion reports, calls `pi.sendMessage(..., { triggerTurn: true, deliverAs: "followUp" })`, records subagent usage via `pi.appendUsage` when available, and owns the `/subagents` command.
+- `render.ts` only formats the budgeted result/details for the TUI; no independent excerpt selection.
 
-Children are leaves. Do not add a second scheduler, profile/workflow framework, recursive delegation, tmux dependency, or persistent supervisor daemon without an explicit product decision. `steer` is the supported mid-run control; persisted sessions support later `resume`.
+Contracts that must hold:
 
-Tool calls may execute in parallel. Reserve admission before starting an execution or invoking callbacks, and through confirmed cleanup, not merely assistant output or leader exit. Cleanup uncertainty keeps its slot and lease reserved even after report collection; it must not erase the primary task outcome. Multi-child waits use one deadline, wake on any selected completion, and acknowledge only returned terminal reports; detach listeners on completion, expiry, or cancellation. Only explicit `run`/`wait`/`stop` retrieval acknowledges reports after budgeting; a terminal report with all of its retained answer text omitted stays unread. Notices and `status` never acknowledge reports. Claim each child's wake intent once; dropped notices never consume reports. Session shutdown fences notifications before aborting and joining children.
+- **Blocking by default, push for background.** `subagent` without `background` blocks until the child finishes and returns the report; parallel tool calls in one assistant message are the fork-join primitive. `background: true` returns a handle and delivers the report directly as a `subagent-result` custom message when finished. Do not reintroduce `wait`, join timers, unread inboxes, notices-without-reports, wake/disarm state, or exposed timeout budgets.
+- **Children are leaves.** Reject nested `subagent`/`subagent_control` calls via `PI_SUBAGENT_DEPTH` and exclude both tools from child profiles. Parent session-identity variables are removed from the child environment; ordinary environment inherits credentials/config.
+- **Truthful outcomes.** Preserve `completed`, `failed`, `cancelled`, and `incomplete` (model output limit). Never report partial or failed output as completed; include bounded stderr/error context. No automatic retries, relaunches, budget extensions, or replay.
+- **No orphan claims.** Cleanup closes child RPC stdin (letting Pi's RPC runtime abort and dispose its hooks), waits briefly, then sends `SIGTERM` and `SIGKILL` to the POSIX process group (`taskkill /t /f` on Windows). Do not reintroduce watchdog scripts, descendant scraping, permanent session lock files, or cleanup-unconfirmed admission accounts. Parent shutdown cancels children before returning; background reports are suppressed after shutdown starts. Print/JSON parents do not stay alive for background children.
+- **Bounded views.** Output/errors/stderr are bounded once in `format.ts`; large output spills to a temp file and the inline preview names it. Preserve whole session paths. Do not add binary-search batch budget packing or a second report schema.
+- **Pi public API only.** Spawn the real `pi --mode rpc` CLI; no SDK bootstrap, hidden fd protocol, or private Pi module imports. Startup uses the requested CLI flags; no readiness probe extension. Only configured children load the guard extension.
+- **Usage.** Child usage is aggregated per run and appended to the parent session ledger via `pi.appendUsage` (`kind: "subagent"`), best effort during shutdown. Do not copy usage into tool-result usage.
 
-Use the exact tool probe and nested-tool restrictions only for configured children. Do not bypass child restrictions. Keep usage on the child report and TUI rows compact. Tool allowlists are not sandboxes; concurrent writers need separate worktrees.
-
-Hold persisted-session leases through cleanup, including for newly created sessions. Never reclaim an orphaned lease by time or PID alone; ordinary Pi processes do not honor these cooperative leases. Reject the active parent session as a resume target.
-
-Preserve meaningful failure states (including `incomplete`) and truthful truncation metadata. Drain buffered stdout before classifying an unexpected exit. Steering joins the child's readiness outcome, not a separate polling deadline. A configured execution timeout or cancellation outranks assistant outcomes. Initial prompt acknowledgment may include model-backed preflight; do not impose a separate control timeout on it. RPC mode cannot show the project-trust prompt; `trustProject` is the explicit one-shot `--approve`, and parent trust is not inherited. Disarm pending wakes on abort or final failure, not on an error Pi can still retry. Expose an explicit disarm command for already-idle parents. Never wake a replaced or closed session, and never evict unread reports. A cancelled foreground join still joins cleanup after its join budget expires. RPC cancellation after a write has unknown acceptance; never replay automatically.
-
-Pi 1.3.0 is the minimum supported host. The child requires a Node/npm Pi installation and the `pi` CLI, not a standalone binary. Keep host-provided peer ranges at `*` per Pi's package contract.
+Keep `README.md` and `skills/pi-subagents/SKILL.md` aligned with tool names, parameters, status values, limits, and migration notes in the same change.
