@@ -173,7 +173,7 @@ test("child environment replaces parent session identity and carries allowlist",
   withEnv({ PI_SUBAGENT_DEPTH: "  " }, () => expect(isChildProcess()).toBe(false));
 });
 
-test("guard verifies configured tools and defers async MCP startup", () => {
+test("guard accepts callable tools and waits only for selected MCP namespaces", async () => {
   const saved = process.env[TOOLS_ENV];
   const tools: Array<{ name: string; exposure?: string }> = [{ name: "codemode", exposure: "codemode" }];
   const handlers = new Map<string, (event: any, ctx: any) => unknown>();
@@ -185,15 +185,16 @@ test("guard verifies configured tools and defers async MCP startup", () => {
     subagentGuard({
       getAllTools: () => tools,
       getActiveTools: () => [],
+      getPendingNamespaces: () => [
+        { namespace: { name: "mcp__other" }, ready: new Promise(() => {}) },
+        { namespace: { name: "mcp__docs" }, ready: Promise.resolve().then(() => tools.push({ name: "mcp__docs__search", exposure: "deferred" })) },
+      ],
       on: (event: string, handler: any) => { handlers.set(event, handler); return () => {}; },
     } as any);
     handlers.get("session_start")!({}, ctx);
     expect(statuses.at(-1)).toBe("ready");
-    handlers.get("before_agent_start")!({}, ctx);
-    expect(aborts).toEqual([1]);
-    expect(statuses.at(-1)).toBe("Missing child tools: mcp__docs__search");
-    tools.push({ name: "mcp__docs__search", exposure: "direct" });
-    handlers.get("before_agent_start")!({}, ctx);
+    await handlers.get("agent_start")!({}, ctx);
+    expect(aborts).toEqual([]);
     expect(statuses.at(-1)).toBe("ready");
   } finally {
     if (saved === undefined) delete process.env[TOOLS_ENV];

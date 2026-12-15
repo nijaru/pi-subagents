@@ -60,6 +60,55 @@ test("configured child fails before model work when a parent-only tool is missin
   }
 }, 30_000);
 
+test("a registered direct tool deactivated by the child fails before inference", async () => {
+  using fixture = realRpcFixture();
+  await Bun.write(path.join(fixture.dir, "extensions/disable.ts"), `export default pi => {
+    pi.on("before_agent_start", () => { pi.setActiveTools([]); });
+  };`);
+  const manager = new SubagentManager();
+  try {
+    const result = await manager.start({
+      prompt: "inspect", background: false, cwd: fixture.dir, tools: ["read"], fullConfig: true, model: "fixture/model",
+    }).done;
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("Missing child tools: read");
+    expect(fixture.requests).toHaveLength(0);
+  } finally {
+    await manager.close();
+  }
+}, 30_000);
+
+for (const exposure of ["direct", "codemode", "deferred"]) {
+  test(`configured child waits for delayed ${exposure} MCP discovery`, async () => {
+    const name = "mcp__demo__ping";
+    const entry = exposure === "direct" ? name : exposure === "codemode" ? "codemode" : "tool_search";
+    using fixture = realRpcFixture((body) => {
+      const count = body.messages.filter((m: any) => m.role === "tool").length;
+      if (count >= (exposure === "deferred" ? 2 : 1)) return { content: "DONE" };
+      const tool = count ? name : entry;
+      const args = tool === "codemode" ? { code: `return await tools.${name}({})` } : tool === "tool_search" ? { query: name } : {};
+      return { tool_calls: [{ index: 0, id: `ping_${count}`, type: "function", function: { name: tool, arguments: JSON.stringify(args) } }] };
+    });
+    await Bun.write(path.join(fixture.dir, "mcp.json"), JSON.stringify({ mcpServers: {
+      demo: { command: "node", args: [path.join(import.meta.dir, "fixtures/delayed-mcp.mjs")], exposure },
+    } }));
+    const manager = new SubagentManager();
+    try {
+      const result = await manager.start({
+        prompt: "ping", background: false, cwd: fixture.dir, model: "fixture/model",
+        tools: entry === name ? [name] : [entry, name],
+      }).done;
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe("completed");
+      expect(fixture.requests[0].tools.map((tool: any) => tool.function.name)).toContain(entry);
+      const results = fixture.requests.at(-1).messages.filter((m: any) => m.role === "tool");
+      expect(JSON.stringify(results)).toContain("MCP_PONG");
+    } finally {
+      await manager.close();
+    }
+  }, 30_000);
+}
+
 test("configured child fails before model work when an MCP tool is unavailable at the first prompt", async () => {
   using fixture = realRpcFixture();
   const manager = new SubagentManager();

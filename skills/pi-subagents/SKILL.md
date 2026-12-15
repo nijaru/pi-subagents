@@ -19,7 +19,7 @@ Delegate when isolation or parallel work helps. Keep tightly coupled work local.
 
 Default tools are active built-in `read`, `grep`, `find`, `ls`. Use `tools: []` for reasoning only. Request `bash`, `edit`, `write` or custom tools explicitly. Give concurrent writers separate worktrees via `cwd`, including parent versus child. Tool allowlists aren't sandboxes.
 
-`model` is an exact `provider/model-id`. Omit it to inherit the parent model. Omitted `thinking` inherits parent effort for the same model or uses a different model's default. Mutation and custom tools load normal Pi configuration; `fullConfig: true` opts read-only tasks in. A missing requested tool fails before model work; MCP tools are checked once the server connects. Parent-only tools and provider state aren't copied. Use `trustProject: true` only for an approved one-shot project load; it isn't inherited or repeated.
+`model` is an exact `provider/model-id`. Omit it to inherit the parent model. Omitted `thinking` inherits parent effort for the same model or uses a different model's default. Mutation and custom tools load normal Pi configuration; `fullConfig: true` opts read-only tasks in. Include `codemode` or `tool_search` alongside MCP tools that require them. The child waits for MCP discovery and fails before model work if a requested tool is inactive or unavailable. Parent-only tools and provider state aren't copied. Use `trustProject: true` only for an approved one-shot project load; it isn't inherited or repeated.
 
 ## Correct, stop, or continue
 
