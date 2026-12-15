@@ -6,7 +6,7 @@ Delegate a task to another Pi process. The child gets its own conversation and r
 pi install npm:@nijaru/pi-subagents
 ```
 
-Requires Pi 1.3.0+ installed through Node/npm and Node.js 22.19+. Standalone Pi binaries aren't supported. Restart Pi or use `/reload` after installation. The API below describes `main`; see [migration](#migration-from-0027) for changes since 0.0.27.
+Requires Pi 1.3.0+ installed through Node/npm and Node.js 22.19+. Standalone Pi binaries aren't supported. Restart Pi or use `/reload` after installation. Upgrading from 0.0.27? See the [migration guide](#migration-from-0027) for breaking changes.
 
 ## Delegate
 
@@ -94,7 +94,7 @@ Pi loads TypeScript directly. Tests use deterministic fake RPC children and real
 
 ## Migration from 0.0.27
 
-`0.0.x` is pre-release. These changes are unreleased and breaking:
+Version 0.0.28 changes the delegation API. Update your prompts and integrations:
 
 - Replace `command: "run"` with `subagent({prompt})` and `spawn` with `subagent({prompt, background: true})`. Remove timeout, join, wake and wait parameters. Background reports arrive directly; there's no inbox, `wait`, or `/subagents disarm`.
 - Move `status`, `steer` and `stop` to `subagent_control` with `action` and a single optional or required `id` as shown above. The interim `send` action is gone: use `steer` for corrections and `subagent({resume, prompt})` for follow-ups.
