@@ -1,6 +1,6 @@
 /** Bounded reduction of child RPC events: final answer, status, usage, and content-free activity. */
 import type { StopReason, Usage } from "@earendil-works/pi-ai";
-import { boundedError, utf8Prefix, withCredentialHint } from "./format.ts";
+import { boundedError, truncateHeadTail, utf8Prefix, withCredentialHint } from "./format.ts";
 import { MAX_STREAM_BLOCKS, MAX_STREAM_BYTES } from "./limits.ts";
 import type { ChildEvent } from "./rpc.ts";
 import { addUsage, emptyUsage, isUsage, textFromMessage, type ChildActivity, type ChildStatus, type UsageSummary } from "./types.ts";
@@ -26,7 +26,7 @@ export class ChildEvents {
   private model?: string;
   private streamingUsage?: Usage;
   private messageText = "";
-  private lastVisible = "";
+  private priorAnswers = "";
   private stopReason?: StopReason;
   private errorMessage?: string;
   private usage = emptyUsage();
@@ -82,6 +82,16 @@ export class ChildEvents {
     this.blocks.set(index, next);
   }
 
+  private advanceAnswer(): void {
+    if (this.stopReason === "stop" && this.messageText.trim()) {
+      const answers = this.priorAnswers ? `${this.priorAnswers}\n\n${this.messageText}` : this.messageText;
+      this.priorAnswers = truncateHeadTail(answers, MAX_STREAM_BYTES);
+    }
+    this.messageText = "";
+    this.stopReason = undefined;
+    this.errorMessage = undefined;
+  }
+
   /** Returns whether visible state changed. Malformed token payloads throw. */
   accept(event: ChildEvent): boolean {
     if (this.closed) return false;
@@ -89,6 +99,7 @@ export class ChildEvents {
       case "turn_start": this.note("model"); break;
       case "message_start":
         if (event.message?.role !== "assistant") return false;
+        this.advanceAnswer();
         this.blocks.clear();
         this.streamBytes = 0;
         this.streamTruncated = false;
@@ -127,6 +138,7 @@ export class ChildEvents {
       }
       case "message_end":
         if (event.message?.role === "assistant") {
+          if (!this.open) this.advanceAnswer();
           const message = event.message;
           this.open = false;
           this.blocks.clear();
@@ -140,7 +152,6 @@ export class ChildEvents {
           this.stopReason = message.stopReason;
           this.errorMessage = boundedError(message.errorMessage);
           this.messageText = textFromMessage(message);
-          if (this.messageText.trim()) this.lastVisible = this.messageText;
           this.usage.turns++;
           if (isUsage(message.usage)) addUsage(this.usage, message.usage);
           else if (this.streamingUsage) addUsage(this.usage, this.streamingUsage);
@@ -190,7 +201,7 @@ export class ChildEvents {
       const current = this.orderedBlocks();
       if (current) return this.streamTruncated ? `${current}\n…[stream truncated]…` : current;
     }
-    return this.messageText || this.lastVisible;
+    return this.messageText;
   }
 
   /** Finalize once; freezes partial text and usage before cleanup. */
@@ -248,6 +259,7 @@ export class ChildEvents {
           error = this.errorMessage || "Child produced no terminal assistant output; a final response is required.";
       }
     }
+    if (this.priorAnswers) output = output ? `${this.priorAnswers}\n\n${output}` : this.priorAnswers;
     if (stderrText.trim()) {
       const diagnostic = boundedError(stderrText, 2048);
       error = error ? `${error}\n${diagnostic}` : diagnostic;

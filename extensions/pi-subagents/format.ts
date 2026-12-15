@@ -128,6 +128,7 @@ export function reportText(result: ChildResult): string {
     if (result.output) lines.push(result.output);
   } else {
     lines.push(result.output || "(no output)");
+    if (result.error) lines.push(`Warning: ${result.error}`);
   }
   if (result.sessionFile) {
     lines.push(`Session: ${result.sessionFile}`);

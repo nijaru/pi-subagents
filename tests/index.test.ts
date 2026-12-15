@@ -56,13 +56,18 @@ test("subagent rejects an already-aborted call before spawning", async () => {
   }
 });
 
-test("session_tree disarms pending background deliveries", async () => {
+for (const [boundary, event] of [
+  ["session_tree", {}], ["agent_settled", { aborted: true }],
+  ["agent_before_settle", { outcome: "error" }], ["turn_end", { outcome: "aborted" }],
+] as const) test(`${boundary} disarms pending background deliveries`, async () => {
   const h = extensionHarness();
   try {
     const started = await h.tools.get("subagent").execute("call-1", { prompt: "SCENARIO_SLOW", background: true }, undefined, undefined, h.ctx);
     const handle = started.details.results[0].id as string;
-    h.handlers.get("session_tree")?.();
-    await Bun.sleep(400);
+    h.handlers.get(boundary)?.(event, {});
+    const deadline = Date.now() + 5_000;
+    while (!h.usages.length && Date.now() < deadline) await Bun.sleep(20);
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(h.sent).toEqual([]);
     const status = await h.tools.get("subagent_control").execute("call-2", { action: "status", id: handle }, undefined, undefined, h.ctx);
     expect(status.details.results[0].status).toBe("completed");
@@ -76,6 +81,7 @@ test("background completion is delivered as a follow-up message and recorded as 
   try {
     const started = await h.tools.get("subagent").execute("call-1", { prompt: "SCENARIO_SLOW", background: true, label: "slow" }, undefined, undefined, h.ctx);
     expect(started.details.results[0]).toMatchObject({ status: "running", label: "slow" });
+    h.handlers.get("turn_end")?.({ outcome: "error" }, {}); // Pi may retry.
     const deadline = Date.now() + 5_000;
     while (!h.sent.length && Date.now() < deadline) await Bun.sleep(20);
     expect(h.sent).toHaveLength(1);

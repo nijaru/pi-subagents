@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -59,6 +60,18 @@ function emitAnswer(text, stopReason = "stop", extra = {}) {
 }
 
 function runScenario() {
+  if (mode === "descendant") {
+    const descendant = spawn(process.execPath, ["-e", `
+      process.on("SIGTERM", () => {});
+      process.stdout.write("ready");
+      setTimeout(() => process.exit(0), 15000);
+    `], { stdio: ["ignore", "pipe", "ignore"] });
+    descendant.stdout.once("data", () => {
+      emitAnswer(String(descendant.pid));
+      settle();
+    });
+    return;
+  }
   if (mode === "fail") {
     emitAnswer("", "error", { errorMessage: "Invalid API key" });
     settle();
@@ -119,7 +132,12 @@ function runScenario() {
 
 function startPrompt(command) {
   message = command.message ?? "";
-  if (message.includes("SCENARIO_FAIL")) mode = "fail";
+  if (message.includes("SCENARIO_PREFLIGHT")) {
+    fs.writeFileSync("preflight", "");
+    return;
+  }
+  if (message.includes("SCENARIO_DESCENDANT")) mode = "descendant";
+  else if (message.includes("SCENARIO_FAIL")) mode = "fail";
   else if (message.includes("SCENARIO_LENGTH")) mode = "length";
   else if (message.includes("SCENARIO_STREAM_ABORT")) mode = "stream-abort";
   else if (message.includes("SCENARIO_EOF")) mode = "eof";

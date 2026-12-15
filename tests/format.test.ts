@@ -104,7 +104,15 @@ test("outcome preserves partial streaming text and truthful failure states", () 
   expect(withStderr.finish({ kind: "failure", message: "boom" }, "stderr line").error).toContain("stderr line");
 });
 
-test("last completed answer wins after a tool-use narration turn", () => {
+test("a failed follow-up keeps completed answers without claiming success", () => {
+  const events = new ChildEvents();
+  events.accept({ type: "message_end", message: { role: "assistant", content: "FIRST", stopReason: "stop" } } as any);
+  events.accept({ type: "message_start", message: { role: "assistant", content: [] } } as any);
+  events.accept({ type: "message_end", message: { role: "assistant", content: "PARTIAL", stopReason: "length" } } as any);
+  expect(events.finish({ kind: "settled" }, "")).toMatchObject({ status: "incomplete", output: "FIRST\n\nPARTIAL" });
+});
+
+test("completed answers exclude tool-use narration", () => {
   const events = new ChildEvents();
   events.accept({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "NARRATION" }, { type: "toolCall", id: "c", name: "read", arguments: {} }], stopReason: "toolUse" } } as any);
   events.accept({ type: "tool_execution_start", toolName: "read" } as any);

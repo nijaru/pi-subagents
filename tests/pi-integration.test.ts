@@ -1,3 +1,4 @@
+import { VERSION } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -123,7 +124,14 @@ export default (pi: any) => {
   }
 }, 30_000);
 
-test("real RPC parent receives a background report in a new turn", async () => {
+for (const abort of [false, true]) test(abort
+  ? "background completion does not restart an aborted real RPC parent"
+  : "real RPC parent receives a background report in a new turn", async () => {
+  const [major, minor] = VERSION.split(".").map(Number);
+  const hasLedger = major! > 1 || minor! >= 8; // Pi added appendUsage in 1.8.
+  const childResponded = Promise.withResolvers<void>();
+  const releaseParent = Promise.withResolvers<void>();
+  let abortParent: (() => void) | undefined;
   const releaseChild = Promise.withResolvers<void>();
   let spawned = false;
   let idleReturned = false;
@@ -132,6 +140,7 @@ test("real RPC parent receives a background report in a new turn", async () => {
     const text = JSON.stringify(body.messages);
     if (text.includes("CHILD_SENTINEL") && !text.includes("PARENT_SENTINEL")) {
       await releaseChild.promise;
+      childResponded.resolve();
       return { content: "CHILD_REPORT" };
     }
     if (!spawned) {
@@ -146,6 +155,10 @@ test("real RPC parent receives a background report in a new turn", async () => {
     }
     if (!idleReturned) {
       idleReturned = true;
+      if (abort) {
+        abortParent?.();
+        await releaseParent.promise;
+      }
       return { content: "PARENT_IDLE" };
     }
     return { content: "UNEXPECTED" };
@@ -167,6 +180,7 @@ test("real RPC parent receives a background report in a new turn", async () => {
   let settled = 0;
   let customReport = false;
   let usageEntry = false;
+  abortParent = () => { proc.stdin.write('{"type":"abort"}\n'); };
   const prompt = (message: string) => proc.stdin.write(JSON.stringify({ type: "prompt", message }) + "\n");
   try {
     prompt("PARENT_SENTINEL");
@@ -177,17 +191,31 @@ test("real RPC parent receives a background report in a new turn", async () => {
       }
       if (event.type === "entry_appended" && event.entry?.type === "usage" && event.entry.kind === "subagent") {
         usageEntry = true;
+        if (abort) {
+          // The child's completion has now reached the parent. Leave the RPC
+          // session open past the scheduled report flush to detect an unwanted turn.
+          await Bun.sleep(250);
+          break;
+        }
       }
       if (event.type !== "agent_settled") continue;
       if (++settled === 1) {
+        expect(event.aborted).toBe(abort);
+        releaseParent.resolve();
         releaseChild.resolve();
+        if (abort && !hasLedger) {
+          await childResponded.promise;
+          await Bun.sleep(500);
+          break;
+        }
       } else {
         break;
       }
     }
     expect({ settled, sawReportRequest, customReport, usageEntry, stderr: Buffer.concat(errors).toString() })
-      .toEqual({ settled: 2, sawReportRequest: true, customReport: true, usageEntry: true, stderr: "" });
+      .toEqual({ settled: abort ? 1 : 2, sawReportRequest: !abort, customReport: !abort, usageEntry: hasLedger, stderr: "" });
   } finally {
+    releaseParent.resolve();
     releaseChild.resolve();
     proc.stdin.end();
     await closed;

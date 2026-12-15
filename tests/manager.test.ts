@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { SubagentManager } from "../extensions/pi-subagents/manager.ts";
-import { startChild } from "../extensions/pi-subagents/child.ts";
+import { createChild } from "../extensions/pi-subagents/child.ts";
 import type { ChildResult } from "../extensions/pi-subagents/types.ts";
 
 const fakeCli = path.resolve(import.meta.dir, "fixtures/fake-child.mjs");
@@ -23,7 +23,7 @@ async function withManager(fn: (context: {
   const backgrounds: ChildResult[] = [];
   const usages: ChildResult[] = [];
   const manager = new SubagentManager({
-    onBackgroundResult: (result) => backgrounds.push(result),
+    onBackgroundResults: (results) => backgrounds.push(...results),
     onUsage: (result) => usages.push(result),
   });
   const start = (prompt: string, extra: Record<string, unknown> = {}) => manager.start({
@@ -200,6 +200,28 @@ test("stopping a background child does not also deliver a duplicate report", asy
   });
 });
 
+test("stop claims a completed report before the background batch flushes", async () => {
+  await withManager(async ({ manager, backgrounds, start }) => {
+    const child = start("SCENARIO_OK", { background: true });
+    const result = await child.done;
+    expect(await manager.stop(child.handle)).toEqual(result);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(backgrounds).toEqual([]);
+  });
+});
+
+test("resume returns the pending previous report and only delivers the new run", async () => {
+  await withManager(async ({ manager, backgrounds, start }) => {
+    const child = start("FIRST", { background: true, persist: true });
+    const first = await child.done;
+    const resumed = await manager.send(child.handle, "SECOND");
+    expect(resumed.previous).toEqual(first);
+    const second = await manager.join(child.handle);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(backgrounds).toEqual([second]);
+  });
+});
+
 test("disarmBackground suppresses pending background delivery without stopping children", async () => {
   await withManager(async ({ manager, backgrounds, start }) => {
     const started = start("SCENARIO_SLOW", { background: true });
@@ -210,6 +232,34 @@ test("disarmBackground suppresses pending background delivery without stopping c
     expect(backgrounds).toEqual([]);
   });
 });
+
+test("stop interrupts startup and prompt preflight without waiting for acknowledgment", async () => {
+  await withManager(async ({ dir, manager, start }) => {
+    process.env.FAKE_CHILD_STARTUP = "hang";
+    const startup = start("SCENARIO_OK");
+    delete process.env.FAKE_CHILD_STARTUP;
+    expect((await manager.stop(startup.handle)).status).toBe("cancelled");
+    const submitting = start("SCENARIO_PREFLIGHT");
+    const deadline = Date.now() + 3_000;
+    while (!fs.existsSync(path.join(dir, "preflight")) && Date.now() < deadline) await Bun.sleep(10);
+    expect(fs.existsSync(path.join(dir, "preflight"))).toBe(true);
+    expect((await manager.stop(submitting.handle)).status).toBe("cancelled");
+  });
+});
+
+test.skipIf(process.platform === "win32")("cleanup escalates for a surviving process group after leader exit", async () => {
+  await withManager(async ({ start }) => {
+    const result = await start("SCENARIO_DESCENDANT").done;
+    expect(result.status).toBe("completed");
+    const pid = Number(result.output);
+    expect(pid).toBeGreaterThan(1);
+    try {
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+  });
+}, 10_000);
 
 test("startup errors fail cleanly and release the admission slot", async () => {
   await withManager(async ({ start }) => {
@@ -233,9 +283,10 @@ test("a startup RPC timeout fails cleanly instead of holding a child forever", a
   process.env.PI_SUBAGENT_SESSION_DIR = path.join(dir, "sessions");
   process.env.FAKE_CHILD_STARTUP = "hang";
   try {
-    const run = startChild({
+    const run = createChild({
       id: "startup-hang", prompt: "never starts", cwd: dir, tools: [], model: "fixture/model",
     }, "sa-timeout", { startupTimeoutMs: 50 });
+    run.start();
     const result = await run.done;
     expect(result.status).toBe("failed");
     expect(result.error).toContain("Timed out waiting for child RPC get_state");

@@ -7,7 +7,13 @@ export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export type ChildStatus = "running" | "completed" | "failed" | "cancelled" | "incomplete";
 export type ChildActivity = "model" | "thinking" | "text" | "tool" | "retry" | "compaction";
 
-export interface UsageSummary extends Usage {
+// Optional fields added after our minimum Pi version.
+type ChildUsage = Usage & {
+  imageOutput?: number;
+  cost: Usage["cost"] & { totalFromProvider?: boolean };
+};
+
+export interface UsageSummary extends ChildUsage {
   turns: number;
 }
 
@@ -70,7 +76,7 @@ export function emptyUsage(): UsageSummary {
   };
 }
 
-export function addUsage(target: UsageSummary, usage: Usage): void {
+export function addUsage(target: UsageSummary, usage: ChildUsage): void {
   target.input += usage.input || 0;
   target.output += usage.output || 0;
   target.cacheRead += usage.cacheRead || 0;

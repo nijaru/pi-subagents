@@ -45,6 +45,50 @@ test("configured real Pi child loads extensions and allows requested custom tool
   }
 }, 30_000);
 
+test("configured child fails before model work when a parent-only tool is missing", async () => {
+  using fixture = realRpcFixture();
+  const manager = new SubagentManager();
+  try {
+    const result = await manager.start({
+      prompt: "inspect", background: false, cwd: fixture.dir, tools: ["read", "parent_only"], model: "fixture/model",
+    }).done;
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("Missing child tools: parent_only");
+    expect(fixture.requests).toHaveLength(0);
+  } finally {
+    await manager.close();
+  }
+}, 30_000);
+
+test("parallel real children preserve both answers when one is steered", async () => {
+  const bothStarted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  using fixture = realRpcFixture(async (body) => {
+    if (fixture.requests.length === 2) bothStarted.resolve();
+    await release.promise;
+    const messages = JSON.stringify(body.messages);
+    if (messages.includes("OTHER_TASK")) return { content: "OTHER_ANSWER" };
+    return { content: messages.includes("ALSO_CHECK") ? "SECOND_FINDINGS" : "FIRST_FINDINGS" };
+  });
+  const manager = new SubagentManager();
+  try {
+    const start = (prompt: string) => manager.start({
+      prompt, background: false, cwd: fixture.dir, tools: [], model: "fixture/model",
+    });
+    const first = start("CHECK");
+    const other = start("OTHER_TASK");
+    await Promise.race([bothStarted.promise, first.done, other.done]);
+    expect(fixture.requests).toHaveLength(2);
+    expect((await manager.send(first.handle, "ALSO_CHECK")).mode).toBe("steered");
+    release.resolve();
+    expect((await first.done).output).toBe("FIRST_FINDINGS\n\nSECOND_FINDINGS");
+    expect((await other.done).output).toBe("OTHER_ANSWER");
+  } finally {
+    release.resolve();
+    await manager.close();
+  }
+}, 30_000);
+
 test("real persistent child resumes with session history on send", async () => {
   using fixture = realRpcFixture((body) => {
     const text = JSON.stringify(body.messages);
@@ -62,6 +106,9 @@ test("real persistent child resumes with session history on send", async () => {
     expect(first.sessionFile).toBeDefined();
     expect(fs.existsSync(first.sessionFile!)).toBe(true);
 
+    await expect(manager.send(started.handle, "CANCELLED", AbortSignal.abort())).rejects.toThrow("cancelled");
+    expect(manager.status(started.handle)[0]?.status).toBe("completed");
+    expect(fixture.requests).toHaveLength(1);
     const resumed = await manager.send(started.handle, "SECOND_TURN");
     expect(resumed.mode).toBe("resumed");
     expect(resumed.result.status).toBe("running");

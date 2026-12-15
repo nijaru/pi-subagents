@@ -3,13 +3,14 @@ import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import { ChildEvents, type ChildEnd } from "./events.ts";
 import { boundedError, finalizeOutput } from "./format.ts";
-import { STARTUP_TIMEOUT_MS } from "./limits.ts";
+import { GUARD_STATUS, STARTUP_TIMEOUT_MS } from "./limits.ts";
 import { childEnvironment, getRpcInvocation, type RpcInvocation } from "./launch.ts";
 import { ChildRpc, type ChildEvent } from "./rpc.ts";
 import type { ChildResult, ChildTask } from "./types.ts";
 
 export interface ChildRun {
   readonly done: Promise<ChildResult>;
+  start(): void;
   cancel(): void;
   steer(message: string, signal?: AbortSignal): Promise<void>;
   snapshot(): ChildResult;
@@ -26,10 +27,8 @@ export interface StartChildOptions {
   startupTimeoutMs?: number;
 }
 
-export function startChild(task: ChildTask, handle: string, options: StartChildOptions = {}): ChildRun {
-  const run = new RpcChildRun(task, handle, options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
-  run.start();
-  return run;
+export function createChild(task: ChildTask, handle: string, options: StartChildOptions = {}): ChildRun {
+  return new RpcChildRun(task, handle, options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
 }
 
 class RpcChildRun implements ChildRun {
@@ -44,6 +43,7 @@ class RpcChildRun implements ChildRun {
   private rpc?: ChildRpc;
   private invocation?: RpcInvocation;
   private finalResult?: ChildResult;
+  private guardStatus?: string;
   private effectiveModel?: string;
   private effectiveThinking?: ChildTask["thinking"];
   private started = false;
@@ -138,6 +138,10 @@ class RpcChildRun implements ChildRun {
     if (this.phase === "stopping" || this.phase === "finished") return;
     switch (event.type) {
       case "extension_ui_request":
+        if (event.method === "setStatus" && event.statusKey === GUARD_STATUS) {
+          this.guardStatus = event.statusText;
+          return;
+        }
         if (["select", "confirm", "input", "editor"].includes(event.method)) {
           this.rpc?.respond({ type: "extension_ui_response", id: event.id, cancelled: true });
         }
@@ -174,6 +178,9 @@ class RpcChildRun implements ChildRun {
     });
     const stateResponse = await rpc.request({ type: "get_state" }, undefined, this.startupTimeoutMs);
     if (this.phase !== "starting") return;
+    if (invocation.configured && this.guardStatus !== "ready") {
+      throw new Error(this.guardStatus || "Child tool guard did not confirm readiness.");
+    }
     const state = stateResponse.data;
     if (!state?.model) throw new Error("Child has no selected model.");
     const model = `${state.model.provider}/${state.model.id}`;
@@ -201,8 +208,9 @@ class RpcChildRun implements ChildRun {
     const child = this.child;
     const rpc = this.rpc;
     rpc?.close();
-    await stopProcess(child);
+    const cleanupWarning = await stopProcess(child);
     const outcome = this.events.finish(this.endInfo ?? { kind: "failure", message: "Child ended without a settlement." }, rpc?.diagnostics ?? "");
+    if (cleanupWarning) outcome.error = [outcome.error, cleanupWarning].filter(Boolean).join("\n");
     const finalized = finalizeOutput(outcome.output, this.handle);
     const model = this.events.messageModel ?? this.effectiveModel ?? this.task.model;
     const thinking = this.effectiveThinking ?? this.task.thinking;
@@ -214,7 +222,7 @@ class RpcChildRun implements ChildRun {
       output: finalized.output,
       ...(finalized.outputFile ? { outputFile: finalized.outputFile } : {}),
       ...(outcome.error ? { error: outcome.error } : {}),
-      ...(sessionFile && fs.existsSync(sessionFile) ? { sessionFile } : {}),
+      ...(!cleanupWarning && sessionFile && fs.existsSync(sessionFile) ? { sessionFile } : {}),
       ...(model ? { model } : {}),
       ...(thinking ? { thinking } : {}),
       tools: [...this.task.tools],
@@ -259,11 +267,17 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   if (process.platform === "win32") return;
   try { process.kill(-child.pid, signal); }
   catch {
+    if (hasExited(child)) return;
     try { child.kill(signal); } catch { /* Already gone. */ }
   }
 }
 
-async function stopProcess(child: ChildProcess | undefined): Promise<void> {
+function groupExists(pid: number): boolean {
+  try { process.kill(-pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+async function stopProcess(child: ChildProcess | undefined): Promise<string | undefined> {
   if (!child) return;
   try {
     if (!hasExited(child)) {
@@ -271,25 +285,28 @@ async function stopProcess(child: ChildProcess | undefined): Promise<void> {
       try { child.stdin?.end(); } catch { /* Already closed. */ }
       await waitForExit(child, 2_000);
     }
-    if (!hasExited(child)) {
-      if (process.platform === "win32") {
-        const tree = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
-        tree.once("error", () => {});
-        await waitForExit(child, 2_000);
-      } else {
-        signalGroup(child, "SIGTERM");
-        await waitForExit(child, 2_000);
-        if (!hasExited(child)) {
-          signalGroup(child, "SIGKILL");
-          await waitForExit(child, 1_000);
+    if (!child.pid) return;
+    if (process.platform === "win32") {
+      if (hasExited(child)) return;
+      const tree = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+      tree.once("error", () => {});
+      await waitForExit(child, 2_000);
+      if (hasExited(child)) return;
+    } else {
+      // The leader can exit on EOF while its shell or tool processes remain.
+      for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+        if (hasExited(child) && !groupExists(child.pid)) return;
+        signalGroup(child, signal);
+        const deadline = Date.now() + (signal === "SIGTERM" ? 2_000 : 1_000);
+        await waitForExit(child, deadline - Date.now());
+        while (groupExists(child.pid) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
         }
       }
+      if (hasExited(child) && !groupExists(child.pid)) return;
     }
+    return `Could not confirm cleanup of child process group ${child.pid}; check for remaining work before retrying. Resume disabled.`;
   } finally {
-    // Best-effort sweep of any untracked subshells left in the child's process group.
-    if (process.platform !== "win32" && child.pid) {
-      try { process.kill(-child.pid, "SIGTERM"); } catch { /* Group is already gone. */ }
-    }
     child.stdin?.destroy();
     child.stdout?.destroy();
     child.stderr?.destroy();

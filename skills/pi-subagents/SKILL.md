@@ -36,7 +36,7 @@ Use **subagent_control**:
 
 ## Tools and write ownership
 
-Omitted `tools` selects active built-in `read`, `grep`, `find`, and `ls`. Request mutation or custom tools explicitly; `tools: []` is reasoning-only. Built-in read-only and reasoning-only work skips ambient extensions and MCP. Mutation/custom tools enable configured mode so policy hooks still run; configured children also block direct or nested calls outside the allowlist. Runtime-only parent tools, providers, and permissions are not inherited. Children are leaves: `subagent`/`subagent_control` cannot be delegated. Tool allowlists are not sandboxes.
+Omitted `tools` selects active built-in `read`, `grep`, `find`, and `ls`. Request mutation or custom tools explicitly; `tools: []` is reasoning-only. Built-in read-only and reasoning-only work skips ambient extensions and MCP. Mutation/custom tools enable configured mode so policy hooks still run; configured children fail before prompting if a requested tool is missing and block direct or nested calls outside the allowlist. Runtime-only parent tools, providers, and permissions are not inherited. Children are leaves: `subagent`/`subagent_control` cannot be delegated. Tool allowlists are not sandboxes.
 
 Give concurrent writers separate worktrees through `cwd`, including parent-versus-child writers. Processes share the selected workspace; the extension does not arbitrate write ownership.
 
@@ -48,11 +48,13 @@ Project trust is not inherited. RPC cannot show trust prompts; set `trustProject
 
 A background child's report is pushed directly into the conversation: as a follow-up while the parent is busy, or by starting a new turn when the parent is idle. Reports arriving together are batched. No `wait` call or unread-report collection is needed. Print/JSON parent sessions do not stay alive for background children.
 
+Aborting the parent, a final parent failure, or tree navigation suppresses pending automatic delivery without stopping the children. Recover reports with `status`. A retryable parent error does not suppress delivery. `stop` claims a pending report; if `send` resumes a child with a pending report, it returns the prior report with the running handle.
+
 A report can be `completed`, `failed`, `cancelled`, or `incomplete`. Failed/cancelled/incomplete reports still arrive so the parent can decide how to recover. If a report is lost after compaction, use `subagent_control` `status` to inspect retained children.
 
 ## Continue a stopped child
 
-Children are ephemeral by default. Set `persist: true` at launch when the saved conversation will help recovery; results include `sessionFile`. Saved conversations may contain prompts and tool results and are not complete token traces.
+Children are ephemeral by default. Set `persist: true` at launch when the saved conversation will help recovery; results include `sessionFile` only when the file exists and cleanup was confirmed. Saved conversations may contain prompts and tool results and are not complete token traces.
 
 Resume with `subagent_control` `{"action":"send","id":"sa-1","message":"..."}` on a stopped persisted handle. It runs in the background in the original workspace with the original launch settings. A child without a saved session cannot be resumed; start a new child with enough context instead. Resume is not rollback: reconcile mutations before continuing.
 
@@ -68,8 +70,8 @@ Do not open a persisted child session elsewhere while a child may still be runni
 | Inline output | 40 KiB; larger output is written to a file named `outputFile` |
 | Error/stderr | 8 KiB |
 
-`completed` means a final assistant answer (`stop`). `incomplete` means the model output-token limit, not success. `failed` carries `error` (provider/RPC/exit cause plus bounded stderr); `cancelled` and failures retain partial visible output when available. Tool-use narration is not part of a successful final answer.
+`completed` means a final assistant answer (`stop`). `incomplete` means the model output-token limit, not success. `failed` carries `error` (provider/RPC/exit cause plus bounded stderr); `cancelled` and failures retain partial visible output when available. Reports include completed answers from before steering (2 MiB shared limit for earlier answers) and the last answer, excluding tool-use narration on success. Only the last answer determines success.
 
 Never relaunch or replay automatically after a failure or timeout; there is no execution timeout parameter. Before continuing interrupted mutations, inspect retained output and reconcile workspace/external effects: a partial report is not rollback and an observed tool start does not prove its effects succeeded or failed. Large output may be truncated inline; read `outputFile` when needed.
 
-Quit, reload, or session replacement cancels active children and discards handles; background work needs a live parent. Cleanup closes child RPC stdin so Pi shuts down normally, then escalates to `SIGTERM`/`SIGKILL` for the process group if needed. A child with shell access can produce effects outside that group; the tool is not a sandbox.
+Quit, reload, or session replacement cancels active children and discards handles; background work needs a live parent. Cleanup closes child RPC stdin so Pi shuts down normally, then escalates to `SIGTERM`/`SIGKILL` for the process group if needed. If cleanup is unconfirmed, resume is disabled. Check for remaining work before retrying. A child with shell access can produce effects outside that group; the tool is not a sandbox.

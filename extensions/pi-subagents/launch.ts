@@ -72,6 +72,7 @@ export function isChildProcess(): boolean {
 export interface RpcInvocation {
   command: string;
   args: string[];
+  configured: boolean;
   sessionFile?: string;
 }
 
@@ -122,5 +123,5 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
   if (task.model) args.push("--model", task.model);
   if (task.thinking) args.push("--thinking", task.thinking);
   if (task.trustProject) args.push("--approve");
-  return { command: nodeRuntime(), args, ...(sessionFile ? { sessionFile } : {}) };
+  return { command: nodeRuntime(), args, configured, ...(sessionFile ? { sessionFile } : {}) };
 }

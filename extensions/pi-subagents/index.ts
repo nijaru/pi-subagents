@@ -29,6 +29,7 @@ function toolResult(results: ChildResult[], text: string, isError = results.some
 }
 
 function recordUsage(pi: ExtensionAPI, result: ChildResult): void {
+  if (!("appendUsage" in pi) || typeof pi.appendUsage !== "function") return;
   if (!result.usage || result.usage.turns < 1 || !result.model) return;
   const separator = result.model.indexOf("/");
   if (separator < 1) return;
@@ -54,44 +55,24 @@ function notice(results: ChildResult[]): { customType: string; display: boolean;
 }
 
 export default function (pi: ExtensionAPI) {
-  let closed = false;
-  let pending: ChildResult[] = [];
-  let scheduled = false;
-
-  const flush = () => {
-    scheduled = false;
-    if (closed || !pending.length) return;
-    const batch = pending;
-    pending = [];
-    try {
-      // Queues as a follow-up while busy and starts a turn when idle; Pi defers during settle.
-      pi.sendMessage(notice(batch), { triggerTurn: true, deliverAs: "followUp" });
-    } catch { /* Reports remain available through subagent_control status. */ }
-  };
-
-  const deliver = (result: ChildResult) => {
-    if (closed) return;
-    pending.push(result);
-    if (scheduled) return;
-    scheduled = true;
-    setImmediate(flush);
-  };
-
   const manager = new SubagentManager({
-    onBackgroundResult: deliver,
+    onBackgroundResults: (batch) => pi.sendMessage(notice(batch), { triggerTurn: true, deliverAs: "followUp" }),
     onUsage: (result) => recordUsage(pi, result),
   });
 
   pi.registerMessageRenderer("subagent-result", renderChildNotice);
-  pi.on("session_tree", () => {
-    pending = [];
-    manager.disarmBackground();
+  pi.on("session_tree", () => { manager.disarmBackground(); });
+  pi.on("turn_end", (event, ctx) => {
+    if (event.outcome === "aborted" || ctx.signal?.aborted) manager.disarmBackground();
   });
-  pi.on("session_shutdown", () => {
-    closed = true;
-    pending = [];
-    return manager.close();
+  pi.on("agent_before_settle", (event, ctx) => {
+    // A normal turn error may still be retried by Pi. Only final failures disarm.
+    if (event.outcome === "error" || event.outcome === "aborted" || ctx.signal?.aborted) manager.disarmBackground();
   });
+  pi.on("agent_settled", (event) => {
+    if (event.aborted) manager.disarmBackground();
+  });
+  pi.on("session_shutdown", () => manager.close());
 
   pi.registerTool({
     name: "subagent",
@@ -131,7 +112,6 @@ export default function (pi: ExtensionAPI) {
         }
       }
       const thinking = (params.thinking ?? (model === parentModel ? ctx.thinkingLevel : undefined)) as ThinkingLevel | undefined;
-      if (signal?.aborted) throw new Error("Subagent cancelled.");
       const started = manager.start({
         prompt: params.prompt,
         label: params.label?.trim(),
@@ -143,7 +123,7 @@ export default function (pi: ExtensionAPI) {
         persist: params.persist,
         trustProject: params.trustProject,
         fullConfig: params.fullConfig,
-      });
+      }, signal);
       if (params.background === true) {
         const text = `Started child ${started.handle}${params.label ? ` (${params.label.trim()})` : ""} in the background. Its report will be delivered here when it finishes; use subagent_control to inspect, steer, or stop it.`;
         return toolResult([started.snapshot], text, false);
@@ -182,6 +162,7 @@ export default function (pi: ExtensionAPI) {
       const text = sent.mode === "steered"
         ? `Steering queued for ${sent.result.id}.`
         : `Resumed child ${sent.result.id} in the background. Its report will be delivered when it finishes.`;
+      if (sent.previous) return toolResult([sent.result, sent.previous], `${text}\nPrevious run:\n${reportText(sent.previous)}`, false);
       return toolResult([sent.result], text, false);
     },
     renderCall: renderChildCall,

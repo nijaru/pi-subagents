@@ -59,13 +59,14 @@ Handles are short session-scoped identifiers (`sa-<n>`). Labels are display name
 - A background child delivers its report directly into the parent conversation as a `subagent-result` custom message. While the parent is busy the report is queued as a follow-up; when the parent is idle it starts a new turn. Reports that finish together are batched.
 - There is no wait/poll step for background children, and no unread-report inbox. Inspect retained children with `subagent_control` `status` if a report was lost or missed after compaction.
 - Print/JSON parent sessions do not stay alive waiting for background children. Orderly parent quit, reload, or session replacement cancels active children.
-- Failed, cancelled, or incomplete children are still delivered in the background so the parent can reconcile or decide how to proceed.
+- A child failure, cancellation, or incomplete answer still produces a report. Aborting the parent, a final parent failure, or switching tree branches suppresses pending automatic delivery without stopping the children. Use `status` to recover their results. A retryable parent error does not suppress delivery.
+- `stop` returns the report instead of sending a pending notification. If `send` resumes a child before its previous report was sent, the tool returns that report alongside the new running handle.
 
 ## Tools and context
 
 Defaults are the parent's active built-in `read`, `grep`, `find`, and `ls` tools. Request `bash`/`edit`/`write` or custom tools explicitly; `tools: []` makes a reasoning-only child.
 
-Explicit tools must be active or callable in the parent. Built-in read-only and reasoning-only tasks run a lean child with `--no-extensions --no-mcp`. Mutation or custom tools, `fullConfig: true`, and `trustProject: true` load the ordinary configuration so write-policy hooks still run; a small guard extension blocks direct or nested tool calls outside the requested allowlist, and delegation tools are excluded. Neither path is a sandbox. Children cannot delegate again.
+Explicit tools must be active or callable in the parent. Built-in read-only and reasoning-only tasks run a lean child with `--no-extensions --no-mcp`. Mutation or custom tools, `fullConfig: true`, and `trustProject: true` load the ordinary configuration so write-policy hooks still run; a small guard extension confirms the requested tools are active before prompting and blocks direct or nested tool calls outside the allowlist. If a parent-only tool is missing, startup fails without submitting the task. Neither path is a sandbox. Children cannot delegate again.
 
 Give concurrent writers separate worktrees through `cwd`, including parent-versus-child writers. Processes share the selected workspace; the extension does not arbitrate write ownership.
 
@@ -94,7 +95,9 @@ A report contains the child handle, optional label, status, duration, verified e
 | `cancelled` | Stopped, aborted, or interrupted. Partial visible output is retained. |
 | `incomplete` | Model output-token limit (`length`); partial output is retained, not success. |
 
-Success reports contain the final assistant answer, not tool-use narration or intermediate answers. Failure/cancellation reports retain the latest visible text as partial output. Provider errors and diagnostics are bounded; stderr keeps its head and tail.
+Reports keep completed answers from the current run in order, including answers before steering, but exclude tool-use narration from successful output. Earlier answers share a 2 MiB limit with a visible truncation marker. Only the last response determines success. Failure and cancellation reports include available partial text after any completed answers. Provider errors and diagnostics are bounded; stderr keeps its head and tail.
+
+Usage stays on the report. Pi 1.8+ also records it in the parent session ledger when available.
 
 Output larger than 40 KiB is written under `os.tmpdir()/pi-subagents-<uid>/<handle>-<timestamp>-<random>.md` (directory `0700`, file `0600`, exclusive create) and the inline answer is a bounded preview naming that file. This extension never retries, relaunches, extends budgets, or replays work automatically. Before continuing interrupted mutations, reconcile workspace/external state; a partial report is not rollback.
 
@@ -108,7 +111,7 @@ Output larger than 40 KiB is written under `os.tmpdir()/pi-subagents-<uid>/<hand
 | Inline output | 40 KiB (larger spills to a file) |
 | Error/stderr | 8 KiB |
 
-Child processes run in detached process groups on POSIX. Normal completion, cancellation, stop, or parent shutdown closes RPC stdin so Pi's own RPC runtime aborts and disposes the child; if it does not exit promptly the parent sends `SIGTERM`, then `SIGKILL` to the group, sweeps the group best-effort after leader exit, and destroys the streams. Windows uses `taskkill /t /f` best effort. There is no watchdog process, persistent lock file, or execution timeout parameter. Background reports are disarmed on `session_tree`, `session_shutdown`, and `subagent_control stop` so a stopped or abandoned branch is not woken twice.
+On POSIX, cleanup closes RPC stdin so Pi can shut down, then checks the detached process group even if its leader already exited. Remaining processes receive `SIGTERM`, then `SIGKILL` if needed. Windows uses `taskkill /t /f` best effort. If cleanup cannot be confirmed, the report warns you and disables resume. Check for remaining work before retrying. There is no watchdog process, persistent lock file, or execution timeout parameter.
 
 A hard parent crash normally closes the child's stdin and lets Pi shut down, but a child that is completely unresponsive or has spawned external processes can outlive it. The child is a full Pi process with inherited configuration; a child with shell access can produce effects outside the managed process group. Tool allowlists are not sandboxes.
 
@@ -133,7 +136,7 @@ Pi loads the TypeScript extension directly; there is no build step. Tests cover 
 
 ### Unreleased
 
-- De-slopped design: two tools (`subagent`, `subagent_control`) replace the six-command `subagent` job-queue API.
+- Two tools (`subagent`, `subagent_control`) replace the six-command `subagent` job-queue API.
 - Removed exposed budgets (`startupTimeoutMs`, `executionTimeoutMs`, `joinTimeoutMs`, `wait` `timeoutMs`) and their environment variables.
 - Removed `wait`, `wake`, `steer` command, `resume` launch parameter, unread-report inbox, notices-without-reports, session lock files, death watchdog, tool readiness probe, and rich activity/interruption/deadline/cleanup metadata.
 - Kept one internal startup readiness handshake (`get_state`, 30s) that verifies and reports the effective model/effort; stopped or unpersisted children no longer advertise a missing session file; streaming buffers are bounded at 2 MiB / 1024 blocks; large-output spill files use a user-scoped exclusive temp path; stopped background children and abandoned session-tree branches disarm duplicate delivery.
