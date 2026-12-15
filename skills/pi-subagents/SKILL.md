@@ -17,7 +17,7 @@ Delegate when isolation or parallel work helps. Keep tightly coupled work local.
 {"prompt":"Review src/parser.ts for regressions in quoted fields. Cite file and line and give a minimal failing input. Do not edit.","label":"parser review","persist":true}
 ```
 
-Default tools are active built-in `read`, `grep`, `find`, `ls`. Use `tools: []` for reasoning only. Request `bash`, `edit`, `write` or custom tools explicitly. Give concurrent writers separate worktrees via `cwd`, including parent versus child. Tool allowlists aren't sandboxes.
+Omit `tools` for read-only work. The child gets only the active subset of `read`, `grep`, `find`, `ls` (often just `read`). An explicit list is exact: every tool must be active or callable in the parent. Use `tools: []` for reasoning only. Request `bash`, `edit`, `write` or custom tools explicitly. Give concurrent writers separate worktrees via `cwd`, including parent versus child. Tool allowlists aren't sandboxes.
 
 `model` is an exact `provider/model-id`. Omit it to inherit the parent model. Omitted `thinking` inherits parent effort for the same model or uses a different model's default. Mutation and custom tools load normal Pi configuration; `fullConfig: true` opts read-only tasks in. Include `codemode` or `tool_search` alongside MCP tools that require them. The child waits for MCP discovery and fails before model work if a requested tool is inactive or unavailable. Parent-only tools and provider state aren't copied. Use `trustProject: true` only for an approved one-shot project load; it isn't inherited or repeated.
 

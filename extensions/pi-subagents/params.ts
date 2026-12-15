@@ -17,7 +17,7 @@ export const SubagentParamsSchema = Type.Object({
   label: Type.Optional(Type.String({ description: "Short name for reports and the UI, at most 80 characters on one line." })),
   background: Type.Optional(Type.Boolean({ description: "Return a handle immediately and deliver the report into this conversation when the child finishes. Default false: block until the child finishes." })),
   tools: Type.Optional(Type.Array(Type.String(), {
-    description: "Exact allowlist of active or callable parent tools, at most 64. Defaults to active built-in read/grep/find/ls; [] is reasoning-only. Children cannot delegate.",
+    description: "Omit for the parent's active read-only built-ins (often just read). An explicit list is exact: up to 64 active or callable parent tools, no delegation. [] is reasoning-only.",
   })),
   model: Type.Optional(Type.String({ description: "Exact provider/model-id; omitted inherits the parent model." })),
   thinking: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string", description: "Reasoning effort. Omitted inherits parent effort for the same model; another model uses its own default." })),
@@ -47,12 +47,18 @@ export function childProfile(tools: readonly string[], fullConfig?: boolean, tru
 }
 
 export function selectTools(requested: string[] | undefined, active: string[], callable: readonly string[]): string[] {
-  const tools = requested ?? BUILTIN_READ_TOOLS.filter((name) => active.includes(name));
+  const defaults = BUILTIN_READ_TOOLS.filter((name) => active.includes(name));
+  const tools = requested ?? defaults;
   if (requested === undefined && tools.length === 0) throw new Error("No default child tools are active. Specify tools: [] for a reasoning-only task.");
   if (tools.some((name) => name === "subagent" || name === "subagent_control")) throw new Error("Children are leaves: subagent tools cannot be delegated.");
   const eligible = new Set([...active, ...callable]);
   const unavailable = tools.filter((name) => !eligible.has(name));
-  if (unavailable.length) throw new Error(`Child tools must be active or callable in the parent: ${unavailable.join(", ")}.`);
+  if (unavailable.length) {
+    const hint = defaults.length && tools.every((name) => READ_ONLY.has(name))
+      ? ` Omit tools to use this parent's read-only defaults: ${defaults.join(", ")}.`
+      : "";
+    throw new Error(`Child tools must be active or callable in the parent: ${unavailable.join(", ")}.${hint}`);
+  }
   return [...tools];
 }
 

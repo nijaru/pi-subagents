@@ -93,7 +93,7 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: "Delegate a fresh child: blocking by default, or background=true with a completion report.",
     promptGuidelines: [
       "Delegate independent work with a concrete scope, evidence, constraints, and expected checks. Verify results yourself. Keep tightly coupled work local.",
-      "For parallel work, emit up to four blocking calls in one turn. Give concurrent writers separate worktrees. Defaults are read-only; request write or custom tools explicitly.",
+      "For parallel work, emit up to four blocking calls in one turn. Give concurrent writers separate worktrees. Omit tools for subagent read-only defaults; request shell, write or custom tools explicitly.",
       "Use background=true only when you have other work and a live session. Do not poll or duplicate the work. Use blocking calls in print/JSON mode.",
       "Use persist=true for follow-ups. Continue the latest saved run with subagent({resume, prompt}); steer only corrects work in progress. Reconcile side effects before retrying.",
     ],

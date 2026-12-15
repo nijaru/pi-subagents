@@ -60,7 +60,7 @@ The new run inherits the workspace, tools, model, effort and configuration. You 
 | `background` | Return a handle immediately instead of the report. Default `false`. |
 | `persist` | Save the conversation for follow-ups. Default `false`. |
 | `resume` | Latest finished handle of a saved conversation, never a session path. |
-| `tools` | Exact allowlist of up to 64 tools active or callable in the parent. Defaults to active built-in `read`, `grep`, `find`, `ls`. Use `[]` for reasoning only. |
+| `tools` | Omit for the active subset of `read`, `grep`, `find`, `ls` (normally just `read`). An explicit list is exact: up to 64 tools, each active or callable in the parent. Unavailable names fail before launch. Use `[]` for reasoning only. |
 | `cwd` | Absolute path or relative to the parent's working directory. |
 | `model` | Exact `provider/model-id`. Defaults to the parent's model. |
 | `thinking` | Defaults to the parent's effort for the same model, otherwise the new model's Pi default. |

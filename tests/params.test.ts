@@ -74,6 +74,15 @@ test("tool selection defaults to active read tools and rejects delegation", () =
   expect(() => selectTools(["missing"], ["read"], [])).toThrow("must be active or callable");
 });
 
+test("omission filters read tools but an explicit list must be available in full", () => {
+  const active = ["read", "bash", "edit", "write"];
+  expect(selectTools(undefined, active, [])).toEqual(["read"]);
+  expect(() => selectTools(["read", "grep", "find", "ls"], active, [])).toThrow(
+    "grep, find, ls. Omit tools to use this parent's read-only defaults: read.",
+  );
+  expect(() => selectTools(["grep"], ["bash"], [])).toThrow(/parent: grep\.$/);
+});
+
 test("child profile selects lean for read-only built-ins and configured otherwise", () => {
   expect(childProfile(["read", "grep"]).configured).toBe(false);
   expect(childProfile(["read", "bash"]).configured).toBe(true);
