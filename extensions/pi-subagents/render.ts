@@ -34,7 +34,8 @@ export function renderChildCall(args: Record<string, unknown>, theme: Theme): Co
     ? `subagent_control ${oneLine(args.action, 32)}`
     : `subagent${args.background === true ? " · background" : ""}`;
   const label = typeof args.label === "string" ? ` · ${oneLine(args.label)}` : "";
-  const id = typeof args.id === "string" ? ` · ${oneLine(args.id, 64)}` : "";
+  const run = args.id ?? args.resume;
+  const id = typeof run === "string" ? ` · ${oneLine(run, 64)}` : "";
   return lines([theme.fg("toolTitle", `${name}${label}${id}`)]);
 }
 

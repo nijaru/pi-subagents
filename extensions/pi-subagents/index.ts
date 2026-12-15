@@ -1,5 +1,5 @@
 /** Extension entry point: two tools, background report delivery, the /subagents command, and rendering. */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { Check, Errors } from "typebox/value";
 import { boundedError, reportText, statusText, summaryLine } from "./format.ts";
 import { isChildProcess } from "./launch.ts";
@@ -59,22 +59,34 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerMessageRenderer("subagent-result", renderChildNotice);
   pi.on("session_tree", () => { manager.disarmBackground(); });
-  pi.on("turn_end", (event, ctx) => {
-    if (event.outcome === "aborted" || ctx.signal?.aborted) manager.disarmBackground();
-  });
-  pi.on("agent_before_settle", (event, ctx) => {
-    // A normal turn error may still be retried by Pi. Only final failures disarm.
-    if (event.outcome === "error" || event.outcome === "aborted" || ctx.signal?.aborted) manager.disarmBackground();
-  });
+  pi.on("agent_start", () => manager.setBusy(true));
+  const boundary = (event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) => {
+    if (ctx.signal?.aborted || event.outcome === "aborted" ||
+        (event.type === "agent_before_settle" && event.outcome === "error")) {
+      manager.disarmBackground();
+      return;
+    }
+    // The report itself supplies runnable context after an assistant-only turn.
+    if (event.outcome !== "completed") return;
+    const reports = manager.takeReports();
+    if (!reports.length) return;
+    return {
+      entries: [...event.entries, { type: "custom_message" as const, ...notice(reports) }],
+      continue: true,
+    };
+  };
+  pi.on("turn_end", boundary);
+  pi.on("agent_before_settle", boundary);
   pi.on("agent_settled", (event) => {
     if (event.aborted) manager.disarmBackground();
+    manager.setBusy(false);
   });
   pi.on("session_shutdown", () => manager.close());
 
   pi.registerTool({
     name: "subagent",
     label: "Subagent",
-    description: "Delegate a self-contained task to a fresh Pi child in its own context. By default this tool blocks until the child finishes and returns its final report. Set background=true to return a handle immediately and have the report delivered into this conversation when the child finishes. Children cannot delegate.",
+    description: "Delegate a self-contained task to a Pi child. Returns the report unless background=true. Use resume with a saved run handle for a follow-up. Every run gets a new handle. Children cannot delegate.",
     parameters: SubagentParamsSchema,
     constrainedSampling: { type: "json_schema", strict: "prefer" },
     executionMode: "parallel",
@@ -83,19 +95,22 @@ export default function (pi: ExtensionAPI) {
       "Delegate independent work with a concrete scope, evidence, constraints, and expected checks. Verify results yourself. Keep tightly coupled work local.",
       "For parallel work, emit up to four blocking calls in one turn. Give concurrent writers separate worktrees. Defaults are read-only; request write or custom tools explicitly.",
       "Use background=true only when you have other work and a live session. Do not poll or duplicate the work. Use blocking calls in print/JSON mode.",
-      "Use persist=true if you may need a follow-up. subagent_control send steers running work or resumes a saved child. Check status and reconcile side effects before retrying interrupted work.",
+      "Use persist=true for follow-ups. Continue the latest saved run with subagent({resume, prompt}); steer only corrects work in progress. Reconcile side effects before retrying.",
     ],
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       checkParams(SubagentParamsSchema, params);
+      if (params.background && (ctx.mode === "print" || ctx.mode === "json")) {
+        throw new Error("Background work requires a live TUI or RPC session. Omit background for blocking delegation. No child started.");
+      }
       const options = resolveLaunch(params, pi.getActiveTools(), ctx);
       const started = manager.start(options, signal, onUpdate
         ? (child) => onUpdate(toolResult([child], summaryLine(child)))
         : undefined);
       if (options.background) {
-        const label = options.label ? ` (${options.label})` : "";
+        const label = started.snapshot.label ? ` (${started.snapshot.label})` : "";
         return toolResult([started.snapshot], `Started child ${started.handle}${label} in the background. Its report will be delivered here when it finishes.`);
       }
-      const result = await manager.join(started.handle, signal);
+      const result = await started.done;
       return toolResult([result], reportText(result));
     },
     renderCall: renderChildCall,
@@ -105,30 +120,28 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "subagent_control",
     label: "Subagent control",
-    description: "Control subagent children: status lists retained children or inspects one handle; send queues an instruction to a running child or resumes a stopped child saved with persist=true in the background; stop cancels a running child and returns its final report.",
+    description: "Control subagent children: status lists runs or reads one report, steer corrects a running child, stop cancels one. This tool never starts work.",
     parameters: ControlParamsSchema,
     constrainedSampling: { type: "json_schema", strict: "prefer" },
-    promptSnippet: "Inspect, steer/continue, or stop subagent children.",
+    promptSnippet: "Inspect, steer, or stop a child run.",
     async execute(_toolCallId, params, signal) {
       checkParams(ControlParamsSchema, params);
       validateControl(params);
+      const id = params.id?.trim();
       if (params.action === "status") {
-        const results = manager.status(params.id?.trim());
-        const text = params.id === undefined
-          ? statusText(results)
-          : results[0]!.status === "running" ? summaryLine(results[0]!) : reportText(results[0]!);
-        return toolResult(results, text, false);
+        if (id) {
+          const result = manager.inspect(id);
+          return toolResult([result], reportText(result), false);
+        }
+        const rows = manager.list();
+        return toolResult(rows, statusText(rows), false);
       }
       if (params.action === "stop") {
-        const result = await manager.stop(params.id!.trim());
+        const result = await manager.stop(id!);
         return toolResult([result], reportText(result), false);
       }
-      const sent = await manager.send(params.id!.trim(), params.message!, signal);
-      const text = sent.mode === "steered"
-        ? `Steering queued for ${sent.result.id}.`
-        : `Resumed child ${sent.result.id} in the background. Its report will be delivered when it finishes.`;
-      if (sent.previous) return toolResult([sent.result, sent.previous], `${text}\nPrevious run:\n${reportText(sent.previous)}`, false);
-      return toolResult([sent.result], text, false);
+      const result = await manager.steer(id!, params.message!, signal);
+      return toolResult([result], `Steering queued for ${result.id}.`, false);
     },
     renderCall: renderChildCall,
     renderResult: renderChildResult,
@@ -151,7 +164,7 @@ export default function (pi: ExtensionAPI) {
             const result = await manager.stop(id);
             notify(`${summaryLine(result)}\n${boundedError(result.error) ?? ""}`.trim());
           } else {
-            notify(reportText(manager.status(action)[0]!));
+            notify(reportText(manager.inspect(action)));
           }
         } catch (error) {
           ctx.ui.notify(stripTerminalControls(error instanceof Error ? error.message : String(error)), "error");
@@ -162,7 +175,7 @@ export default function (pi: ExtensionAPI) {
         notify("Usage: /subagents [<id> | clear | stop <id>]");
         return;
       }
-      const results = manager.status();
+      const results = manager.list();
       const running = results.filter((result) => result.status === "running").length;
       const header = results.length ? `${results.length} retained · ${running} running\n` : "";
       notify(header + statusText(results));

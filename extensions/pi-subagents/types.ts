@@ -17,22 +17,33 @@ export interface UsageSummary extends ChildUsage {
   turns: number;
 }
 
-/** Immutable launch specification for one child execution. */
-export interface ChildTask {
-  readonly id: string;
-  readonly prompt: string;
+/** Only these settings travel with a saved conversation. Never retain the task prompt. */
+export interface ChildSettings {
   readonly label?: string;
   readonly cwd: string;
   readonly tools: readonly string[];
   readonly model?: string;
   readonly thinking?: ThinkingLevel;
-  readonly persist?: boolean;
-  readonly resume?: string;
-  readonly trustProject?: boolean;
   readonly fullConfig?: boolean;
 }
 
-export type LaunchOptions = Omit<ChildTask, "id" | "resume"> & { readonly background: boolean };
+export interface ChildTask extends ChildSettings {
+  readonly id: string;
+  readonly prompt: string;
+  readonly trustProject?: boolean;
+  readonly persist?: boolean;
+  readonly resumeFile?: string;
+  readonly resumedFrom?: string;
+}
+
+export type LaunchOptions = {
+  readonly prompt: string;
+  readonly background: boolean;
+  readonly trustProject?: boolean;
+} & (
+  | (ChildSettings & { readonly persist?: boolean })
+  | { readonly resume: string; readonly label?: string }
+);
 
 /** One bounded view of a child, for tool results, notifications, and status. */
 export interface ChildResult {
@@ -43,6 +54,9 @@ export interface ChildResult {
   error?: string;
   outputFile?: string;
   sessionFile?: string;
+  resumedFrom?: string;
+  continuedBy?: string;
+  resumable?: boolean;
   model?: string;
   thinking?: ThinkingLevel;
   tools?: string[];

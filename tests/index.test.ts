@@ -117,13 +117,67 @@ for (const [boundary, event] of [
   try {
     const started = await h.tools.get("subagent").execute("call-1", { prompt: "SCENARIO_SLOW", background: true }, undefined, undefined, h.ctx);
     const handle = started.details.results[0].id as string;
-    h.handlers.get(boundary)?.(event, {});
+    h.handlers.get(boundary)?.({ type: boundary, ...event }, {});
     const deadline = Date.now() + 5_000;
     while (!h.usages.length && Date.now() < deadline) await Bun.sleep(20);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(h.sent).toEqual([]);
     const status = await h.tools.get("subagent_control").execute("call-2", { action: "status", id: handle }, undefined, undefined, h.ctx);
     expect(status.details.results[0].status).toBe("completed");
+  } finally {
+    await h.close();
+  }
+});
+
+test("busy reports join the next successful Pi turn exactly once", async () => {
+  const h = extensionHarness();
+  try {
+    h.handlers.get("agent_start")!();
+    const start = (prompt: string) => h.tools.get("subagent").execute(prompt, { prompt, background: true }, undefined, undefined, h.ctx);
+    await Promise.all([start("one"), start("two")]);
+    const deadline = Date.now() + 4000;
+    while (h.usages.length < 2 && Date.now() < deadline) await Bun.sleep(10);
+    const turn = h.handlers.get("turn_end")!;
+    const existing = { type: "custom", customType: "other", data: {} };
+    const event = { type: "turn_end", outcome: "completed", entries: [existing], context: { canContinue: false } };
+    expect(turn({ ...event, outcome: "error" }, {})).toBeUndefined();
+    const result = turn(event, {});
+    expect(result.continue).toBe(true);
+    expect(result.entries[0]).toBe(existing);
+    expect(result.entries[1].details.results).toHaveLength(2);
+    expect(turn(event, {})).toBeUndefined();
+    h.handlers.get("agent_settled")!({ aborted: false });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.sent).toEqual([]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("one-shot hosts reject background launches before spawn", async () => {
+  const h = extensionHarness();
+  try {
+    for (const mode of ["print", "json"]) {
+      await expect(h.tools.get("subagent").execute("single", { prompt: "check", background: true }, undefined, undefined, { ...h.ctx, mode }))
+        .rejects.toThrow("No child started");
+    }
+    expect(h.usages).toEqual([]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("subagent resume blocks by default, preserving previous history and launch settings", async () => {
+  const h = extensionHarness();
+  try {
+    const tool = h.tools.get("subagent");
+    const first = await tool.execute("a", { prompt: "FIRST", persist: true, tools: [] }, undefined, undefined, h.ctx);
+    const resume = first.details.results[0].id;
+    const next = await tool.execute("b", { prompt: "SECOND", resume }, undefined, undefined, { ...h.ctx, model: undefined });
+    expect(next.details.results[0]).toMatchObject({ status: "completed", resumedFrom: resume, tools: [], model: "fixture/model" });
+    expect(next.details.results[0].id).not.toBe(resume);
+    expect(next.content[0].text).toContain("SECOND");
+    expect(h.sent).toEqual([]);
   } finally {
     await h.close();
   }

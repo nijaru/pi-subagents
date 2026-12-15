@@ -1,162 +1,169 @@
-/** Session registry: admission, handles, joins, control and one-shot background delivery. */
+/** One handle per execution. Active runs own processes; only a conversation's tip can continue it. */
 import { randomInt, randomUUID } from "node:crypto";
 import { ChildRun } from "./child.ts";
 import { MAX_CONCURRENCY, MAX_RETAINED } from "./limits.ts";
-import type { ChildResult, ChildTask, LaunchOptions } from "./types.ts";
+import type { ChildResult, ChildSettings, ChildTask, LaunchOptions } from "./types.ts";
 
-export interface ManagerHooks {
+interface ManagerHooks {
   onBackgroundResults?(results: ChildResult[]): void;
   onUsage?(result: ChildResult): void;
 }
 
-type ChildRecord = { task: ChildTask } & (
-  | { state: "running"; run: ChildRun; notify: boolean }
-  | { state: "finished"; result: ChildResult }
-);
-
-function snapshot(record: ChildRecord): ChildResult {
-  return record.state === "running" ? record.run.snapshot() : structuredClone(record.result);
-}
+interface Active { run: ChildRun; notify: boolean }
+interface Finished { result: ChildResult; settings?: ChildSettings }
 
 export class SubagentManager {
-  private readonly records = new Map<string, ChildRecord>();
-  // Object identity belongs to one execution, even when a handle is reused.
-  private readonly pending = new Set<ChildResult>();
+  private readonly active = new Map<string, Active>();
+  private readonly finished = new Map<string, Finished>();
+  private readonly pending = new Map<string, ChildResult>();
   private scheduled?: ReturnType<typeof setImmediate>;
+  private busy = false;
   private closed = false;
   private nextHandle = randomInt(1, 1_000_000);
 
   constructor(private readonly hooks: ManagerHooks = {}) {}
 
-  private admit(signal?: AbortSignal): void {
+  start(options: LaunchOptions, signal?: AbortSignal, onProgress?: (result: ChildResult) => void) {
     if (signal?.aborted) throw new Error("Subagent cancelled.");
     if (this.closed) throw new Error("The parent session is closing; no new children can start.");
-    const active = [...this.records.values()].filter((record) => record.state === "running");
-    if (active.length >= MAX_CONCURRENCY) {
-      throw new Error(`Too many active subagents (maximum ${MAX_CONCURRENCY}). Wait for or stop active work before starting more.`);
-    }
-  }
+    if (this.active.size >= MAX_CONCURRENCY) throw new Error(`Too many active subagents (maximum ${MAX_CONCURRENCY}).`);
 
-  start({ background, ...options }: LaunchOptions, signal?: AbortSignal, onProgress?: (result: ChildResult) => void) {
-    this.admit(signal);
     const handle = `sa-${this.nextHandle++}`;
-    const task = Object.freeze({ ...options, id: randomUUID(), tools: Object.freeze([...options.tools]) });
-    return this.launch(handle, task, background, background ? undefined : onProgress);
-  }
-
-  private launch(handle: string, task: ChildTask, notify: boolean, onProgress?: (result: ChildResult) => void) {
-    // Only send on a finished handle can reopen its private session file.
-    this.records.delete(handle);
-    if (this.records.size >= MAX_RETAINED) {
-      for (const [id, record] of this.records) {
-        if (record.state === "finished") { this.records.delete(id); break; }
+    const { prompt, background, trustProject, ...request } = options;
+    const runSpec = { id: randomUUID(), prompt, trustProject };
+    let settings: ChildSettings;
+    let task: ChildTask;
+    if ("resume" in request) {
+      const prior = this.finished.get(request.resume);
+      if (!prior) {
+        if (this.active.has(request.resume)) throw new Error(`Child ${request.resume} is still running. Use steer to correct it.`);
+        throw this.unknown(request.resume);
       }
+      if (prior.result.continuedBy) throw new Error(`Child ${request.resume} already continued as ${prior.result.continuedBy}. Inspect that run instead.`);
+      if (!prior.settings || !prior.result.sessionFile) throw new Error(`No resumable session for ${request.resume}. Start with persist: true to save a conversation.`);
+      settings = { ...prior.settings, label: request.label ?? prior.settings.label };
+      task = { ...settings, ...runSpec, resumedFrom: request.resume, resumeFile: prior.result.sessionFile };
+      // Transfer the right to append synchronously, before any callback or spawn.
+      prior.result.continuedBy = handle;
+      delete prior.result.resumable;
+      prior.settings = undefined;
+    } else {
+      const { persist, ...config } = request;
+      settings = { ...config, tools: Object.freeze([...config.tools]) };
+      task = { ...settings, ...runSpec, persist };
     }
-    const run = new ChildRun(task, handle, { onProgress });
-    const running: ChildRecord = { task, state: "running", run, notify };
-    this.records.set(handle, running);
-    void run.done.then((result) => {
-      this.records.set(handle, { task, state: "finished", result });
-      if (this.closed) return;
-      if (running.notify) this.queue(result);
-      try { this.hooks.onUsage?.(result); } catch { /* Usage is best effort. */ }
+
+    const run = new ChildRun(Object.freeze(task), handle, { onProgress: background ? undefined : onProgress });
+    const active = { run, notify: background };
+    this.active.set(handle, active);
+    const abort = () => run.cancel();
+    if (!background) signal?.addEventListener("abort", abort, { once: true });
+    const done = run.done.then((result) => {
+      signal?.removeEventListener("abort", abort);
+      this.active.delete(handle);
+      if (!this.closed) {
+        if (this.finished.size >= MAX_RETAINED) this.finished.delete(this.finished.keys().next().value!);
+        // Remember resolved defaults, but never carry --approve into another process.
+        const saved = result.sessionFile ? {
+          ...settings, model: settings.model ?? result.model, thinking: settings.thinking ?? result.thinking,
+          fullConfig: settings.fullConfig || trustProject,
+        } : undefined;
+        if (saved) result.resumable = true;
+        this.finished.set(handle, { result, settings: saved });
+        if (active.notify) {
+          this.pending.set(handle, result);
+          this.scheduleIdleDelivery();
+        }
+        try { this.hooks.onUsage?.(result); } catch { /* Usage is best effort. */ }
+      }
+      return structuredClone(result);
     });
-    return { handle, snapshot: run.snapshot(), done: run.done };
+    return { handle, snapshot: run.snapshot(), done };
   }
 
-  private queue(result: ChildResult): void {
-    this.pending.add(result);
-    this.scheduled ??= setImmediate(() => {
+  // While Pi is working, turn boundaries consume reports before the next model request.
+  // Only an idle parent needs a new turn. Recheck after batching same-tick completions.
+  setBusy(busy: boolean): void {
+    this.busy = busy;
+    if (!busy) this.scheduleIdleDelivery();
+  }
+
+  private scheduleIdleDelivery(): void {
+    if (this.busy || this.scheduled || !this.pending.size) return;
+    this.scheduled = setImmediate(() => {
       this.scheduled = undefined;
-      const batch = [...this.pending];
-      this.pending.clear();
-      if (!batch.length || this.closed) return;
-      try { this.hooks.onBackgroundResults?.(batch); } catch { /* Reports remain in status. */ }
+      if (this.busy || this.closed || !this.pending.size) return;
+      try { this.hooks.onBackgroundResults?.(this.takeReports()); } catch { /* Still available by handle. */ }
     });
   }
 
-  private lookup(id: string): ChildRecord {
-    const record = this.records.get(id.trim());
-    if (!record) throw new Error(`Unknown child: ${id.trim()}. Use subagent_control status to list retained children.`);
-    return record;
+  takeReports(): ChildResult[] {
+    const reports = Array.from(this.pending.values(), (result) => structuredClone(result));
+    this.pending.clear();
+    return reports;
   }
 
-  status(id?: string): ChildResult[] {
-    return id === undefined ? Array.from(this.records.values(), snapshot) : [snapshot(this.lookup(id))];
-  }
-
-  async join(handle: string, signal?: AbortSignal): Promise<ChildResult> {
-    const record = this.lookup(handle);
-    if (record.state === "finished") return snapshot(record);
-    const abort = () => record.run.cancel();
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-    try { return await record.run.done; }
-    finally { signal?.removeEventListener("abort", abort); }
-  }
-
-  async stop(handle: string): Promise<ChildResult> {
-    const record = this.lookup(handle);
-    if (record.state === "finished") {
-      this.pending.delete(record.result);
-      return snapshot(record);
-    }
-    record.notify = false;
-    record.run.cancel();
-    return record.run.done;
-  }
-
-  disarmBackground(): number {
-    let count = this.pending.size;
+  disarmBackground(): void {
     this.pending.clear();
     if (this.scheduled) clearImmediate(this.scheduled);
     this.scheduled = undefined;
-    for (const record of this.records.values()) {
-      if (record.state !== "running" || !record.notify) continue;
-      record.notify = false;
-      count++;
-    }
-    return count;
+    for (const record of this.active.values()) record.notify = false;
   }
 
-  async send(handle: string, message: string, signal?: AbortSignal): Promise<{
-    mode: "steered" | "resumed"; result: ChildResult; previous?: ChildResult;
-  }> {
-    const record = this.lookup(handle);
-    if (record.state === "running") {
-      await record.run.steer(message, signal);
-      return { mode: "steered", result: snapshot(record) };
+  private unknown(id: string): Error {
+    return new Error(`Unknown child: ${id}. Use subagent_control status to list retained runs.`);
+  }
+
+  inspect(id: string): ChildResult {
+    const active = this.active.get(id);
+    if (active) return active.run.snapshot();
+    const prior = this.finished.get(id);
+    if (!prior) throw this.unknown(id);
+    return structuredClone(prior.result);
+  }
+
+  list(): ChildResult[] {
+    // Do not serialize every retained answer into the parent's session for a list request.
+    const rows = Array.from(this.active.values(), ({ run }) => run.snapshot());
+    for (const { result } of this.finished.values()) {
+      const { output: _output, error: _error, outputFile: _outputFile, sessionFile: _sessionFile, ...summary } = result;
+      rows.push(structuredClone(summary));
     }
-    this.admit(signal);
-    const resume = record.result.sessionFile;
-    if (!resume) throw new Error(`Child ${handle} has no saved session; start it with persist: true to continue it.`);
-    const task = Object.freeze({ ...record.task, id: randomUUID(), prompt: message, resume });
-    // A queued report belongs to the previous run. Return it with send, not as a stale wake.
-    const previous = this.pending.delete(record.result) ? snapshot(record) : undefined;
-    const started = this.launch(record.result.id, task, true);
-    return { mode: "resumed", result: started.snapshot, previous };
+    return rows;
+  }
+
+  async steer(id: string, message: string, signal?: AbortSignal): Promise<ChildResult> {
+    const active = this.active.get(id);
+    if (!active) {
+      if (!this.finished.has(id)) throw this.unknown(id);
+      throw new Error(`Child ${id} has finished. No instruction sent. Inspect its report before continuing.`);
+    }
+    await active.run.steer(message, signal);
+    return active.run.snapshot();
+  }
+
+  async stop(id: string): Promise<ChildResult> {
+    this.pending.delete(id);
+    const active = this.active.get(id);
+    if (!active) return this.inspect(id);
+    active.notify = false;
+    active.run.cancel();
+    return structuredClone(await active.run.done);
   }
 
   pruneFinished(): number {
-    let removed = 0;
-    for (const [handle, record] of this.records) {
-      if (record.state === "running") continue;
-      this.records.delete(handle);
-      removed++;
-    }
-    return removed;
+    const count = this.finished.size;
+    this.finished.clear();
+    return count;
   }
 
   async close(): Promise<void> {
     this.closed = true;
     this.disarmBackground();
-    const joins = [];
-    for (const record of this.records.values()) {
-      if (record.state !== "running") continue;
-      record.run.cancel();
-      joins.push(record.run.done);
-    }
-    await Promise.all(joins);
-    this.records.clear();
+    this.finished.clear();
+    await Promise.all(Array.from(this.active.values(), ({ run }) => {
+      run.cancel();
+      return run.done;
+    }));
   }
 }

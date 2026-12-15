@@ -22,17 +22,18 @@ export const SubagentParamsSchema = Type.Object({
   model: Type.Optional(Type.String({ description: "Exact provider/model-id; omitted inherits the parent model." })),
   thinking: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string", description: "Reasoning effort. Omitted inherits parent effort for the same model; another model uses its own default." })),
   cwd: Type.Optional(Type.String({ description: "Working directory, absolute or relative to the parent cwd. Concurrent writers need separate worktrees." })),
-  persist: Type.Optional(Type.Boolean({ description: "Save the child conversation so subagent_control send can continue it. Default false; saved sessions may contain sensitive data." })),
+  persist: Type.Optional(Type.Boolean({ description: "Save this conversation so it can be resumed by handle. Default false; may store sensitive data." })),
+  resume: Type.Optional(Type.String({ description: "Continue the latest finished run of a saved conversation by handle, never a file path. Inherits settings except one-shot project approval." })),
   trustProject: Type.Optional(Type.Boolean({ description: "Pass one-shot --approve so child project resources load. Parent trust is not inherited." })),
   fullConfig: Type.Optional(Type.Boolean({ description: "Load normal Pi extensions and MCP for a read-only or reasoning-only child." })),
 }, { additionalProperties: false });
 
 export const ControlParamsSchema = Type.Object({
-  action: Type.Enum(["status", "send", "stop"] as const, { type: "string",
-    description: "status lists children (or one with id). send steers a running child, or resumes a stopped saved child in the background. stop cancels a child and returns its final report.",
+  action: Type.Enum(["status", "steer", "stop"] as const, { type: "string",
+    description: "status lists runs or reads one report. steer queues a correction for a running child only. stop cancels and returns its report.",
   }),
-  id: Type.Optional(Type.String({ description: "Child handle (sa-N). Required for send and stop; optional for status." })),
-  message: Type.Optional(Type.String({ description: "send: instruction or follow-up task, at most 100 KiB UTF-8." })),
+  id: Type.Optional(Type.String({ description: "Run handle (sa-N). Required for steer and stop." })),
+  message: Type.Optional(Type.String({ description: "steer only: correction for the current run, at most 100 KiB UTF-8." })),
 }, { additionalProperties: false });
 
 export type SubagentParams = Static<typeof SubagentParamsSchema>;
@@ -58,6 +59,12 @@ export function selectTools(requested: string[] | undefined, active: string[], c
 /** Resolve parent defaults once; resume never re-reads the parent's current settings. */
 export function resolveLaunch(params: SubagentParams, active: string[], ctx: ExtensionToolContext): LaunchOptions {
   validateSubagent(params);
+  if (params.resume !== undefined) {
+    return {
+      prompt: params.prompt, resume: params.resume.trim(), label: params.label?.trim(),
+      background: params.background === true, trustProject: params.trustProject,
+    };
+  }
   const tools = selectTools(params.tools, active, ctx.tools.map((tool) => tool.name));
   const cwd = resolveCwd(ctx.cwd || process.cwd(), params.cwd);
   const parent = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
@@ -100,6 +107,12 @@ export function validateSubagent(params: SubagentParams): void {
       throw new Error("label must be one line without control or bidi characters.");
     }
   }
+  if (params.resume !== undefined) {
+    if (!/^sa-\d+$/.test(params.resume.trim())) throw new Error("resume requires a run handle (sa-N), not a session path.");
+    for (const key of ["tools", "model", "thinking", "cwd", "persist", "fullConfig"] as const) {
+      if (params[key] !== undefined) throw new Error(`resume inherits the saved configuration; omit ${key}.`);
+    }
+  }
   stringLimit(params.cwd, "cwd", 4096);
   if (params.cwd !== undefined && !params.cwd.trim()) throw new Error("cwd must not be blank.");
   stringLimit(params.model, "model", 512);
@@ -116,15 +129,11 @@ export function validateSubagent(params: SubagentParams): void {
 export function validateControl(params: ControlParams): void {
   stringLimit(params.id, "id", 128);
   byteLimit(params.message, "message", MAX_PROMPT_BYTES);
-  if (params.action === "status") {
-    if (params.message !== undefined) throw new Error("message is only accepted by send.");
-    return;
-  }
-  if (!params.id?.trim()) throw new Error(`${params.action} requires id.`);
-  if (params.action === "send") {
-    if (!params.message?.trim()) throw new Error("send requires a non-blank message.");
+  if (params.action !== "status" && !params.id?.trim()) throw new Error(`${params.action} requires id.`);
+  if (params.action === "steer") {
+    if (!params.message?.trim()) throw new Error("steer requires a non-blank message.");
   } else if (params.message !== undefined) {
-    throw new Error("message is only accepted by send.");
+    throw new Error("message is only accepted by steer.");
   }
 }
 

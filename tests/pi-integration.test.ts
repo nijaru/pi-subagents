@@ -128,9 +128,31 @@ export default (pi: any) => {
   }
 }, 30_000);
 
-for (const abort of [false, true]) test(abort
-  ? "background completion does not restart an aborted real RPC parent"
-  : "real RPC parent receives a background report in a new turn", async () => {
+async function rpcParent(dir: string) {
+  const cli = path.resolve(import.meta.dir, "../node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
+  const extension = path.resolve(import.meta.dir, "../extensions/pi-subagents/index.ts");
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const { createInterface } = await import("node:readline");
+  const proc = spawn("node", [cli, "--mode", "rpc", "--no-session", "--tools", "subagent,subagent_control", "--model", "fixture/model", "-e", extension], {
+    cwd: dir, env: { ...process.env, HOME: dir, PI_SUBAGENT_DEPTH: "0" }, stdio: ["pipe", "pipe", "pipe"],
+  });
+  const closed = once(proc, "close");
+  const errors: Buffer[] = [];
+  proc.stderr.on("data", (chunk: Buffer) => errors.push(chunk));
+  proc.stdin.on("error", () => {});
+  const deadline = setTimeout(() => proc.kill(), 40_000);
+  const events = createInterface({ input: proc.stdout });
+  return { proc, events, errors, async close() {
+    proc.stdin.end();
+    await closed;
+    clearTimeout(deadline);
+  } };
+}
+
+for (const mode of ["idle", "abort", "busy"] as const) test(`real RPC background delivery: ${mode} parent`, async () => {
+  const abort = mode === "abort";
+  const busy = mode === "busy";
   const [major, minor] = VERSION.split(".").map(Number);
   const hasLedger = major! > 1 || minor! >= 8; // Pi added appendUsage in 1.8.
   const childResponded = Promise.withResolvers<void>();
@@ -145,6 +167,7 @@ for (const abort of [false, true]) test(abort
     if (text.includes("CHILD_SENTINEL") && !text.includes("PARENT_SENTINEL")) {
       await releaseChild.promise;
       childResponded.resolve();
+      if (busy && !hasLedger) setTimeout(() => releaseParent.resolve(), 400);
       return { content: "CHILD_REPORT" };
     }
     if (!spawned) {
@@ -163,24 +186,15 @@ for (const abort of [false, true]) test(abort
         abortParent?.();
         await releaseParent.promise;
       }
+      if (busy) {
+        releaseChild.resolve();
+        await releaseParent.promise;
+      }
       return { content: "PARENT_IDLE" };
     }
     return { content: "UNEXPECTED" };
   });
-  const cli = path.resolve(import.meta.dir, "../node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
-  const extension = path.resolve(import.meta.dir, "../extensions/pi-subagents/index.ts");
-  const { spawn } = await import("node:child_process");
-  const { once } = await import("node:events");
-  const { createInterface } = await import("node:readline");
-  const proc = spawn("node", [cli, "--mode", "rpc", "--no-session", "--tools", "subagent,subagent_control", "--model", "fixture/model", "-e", extension], {
-    cwd: fixture.dir, env: { ...process.env, HOME: fixture.dir, PI_SUBAGENT_DEPTH: "0" }, stdio: ["pipe", "pipe", "pipe"],
-  });
-  const closed = once(proc, "close");
-  const errors: Buffer[] = [];
-  proc.stderr.on("data", (chunk: Buffer) => errors.push(chunk));
-  proc.stdin.on("error", () => {});
-  const deadline = setTimeout(() => proc.kill(), 40_000);
-  const events = createInterface({ input: proc.stdout });
+  const { proc, events, errors, close } = await rpcParent(fixture.dir);
   let settled = 0;
   let customReport = false;
   let usageEntry = false;
@@ -195,6 +209,7 @@ for (const abort of [false, true]) test(abort
       }
       if (event.type === "entry_appended" && event.entry?.type === "usage" && event.entry.kind === "subagent") {
         usageEntry = true;
+        if (busy) releaseParent.resolve();
         if (abort) {
           // The child's completion has now reached the parent. Leave the RPC
           // session open past the scheduled report flush to detect an unwanted turn.
@@ -205,6 +220,7 @@ for (const abort of [false, true]) test(abort
       if (event.type !== "agent_settled") continue;
       if (++settled === 1) {
         expect(event.aborted).toBe(abort);
+        if (busy) break;
         releaseParent.resolve();
         releaseChild.resolve();
         if (abort && !hasLedger) {
@@ -217,125 +233,91 @@ for (const abort of [false, true]) test(abort
       }
     }
     expect({ settled, sawReportRequest, customReport, usageEntry, stderr: Buffer.concat(errors).toString() })
-      .toEqual({ settled: abort ? 1 : 2, sawReportRequest: !abort, customReport: !abort, usageEntry: hasLedger, stderr: "" });
+      .toEqual({ settled: abort || busy ? 1 : 2, sawReportRequest: !abort, customReport: !abort && !busy, usageEntry: hasLedger, stderr: "" });
   } finally {
     releaseParent.resolve();
     releaseChild.resolve();
-    proc.stdin.end();
-    await closed;
-    clearTimeout(deadline);
+    await close();
   }
 }, 60_000);
 
-test("real Pi parent inspects and stops a background child through subagent_control", async () => {
-  const dir = tempDir();
-  const releaseChild = Promise.withResolvers<void>();
-  const requests: any[] = [];
-  let parentDone = false;
-  let extraRequest = false;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      const bytes = Buffer.from(await request.arrayBuffer());
-      const body = JSON.parse((request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes).toString()) as any;
-      requests.push(body);
-      const messages = body.messages ?? body.input;
-      const text = JSON.stringify(messages);
-      const isParent = text.includes("PARENT_SENTINEL");
-      const isChild = text.includes("CHILD_SENTINEL") && !isParent;
-      if (isChild) {
-        await releaseChild.promise;
-        return stream({ content: "CHILD_NEVER_DONE" });
-      }
-      if (parentDone) {
-        extraRequest = true;
-        return stream({ content: "UNEXPECTED" });
-      }
-      const toolResults = messages.filter((message: any) => message.role === "tool");
-      const lastTool = toolResults.length ? String(toolResults.at(-1).content ?? "") : "";
-      const toolDecl = (name: string) => body.tools?.map((candidate: any) => candidate.function ?? candidate).find((candidate: any) => candidate.name === name);
-      const args = (name: string, input: any) => JSON.stringify({
-        ...Object.fromEntries(Object.keys(toolDecl(name)?.parameters.properties ?? {}).map((key) => [key, null])),
-        ...input,
-      });
-      if (toolResults.length === 0) {
-        return stream({ tool_calls: [{ index: 0, id: "spawn", type: "function", function: {
-          name: "subagent", arguments: args("subagent", { prompt: "CHILD_SENTINEL wait", tools: [], background: true }),
-        } }] });
-      }
-      const handle = /Started child (sa-\d+)/.exec(JSON.stringify(messages))?.[1];
-      if (!handle) return stream({ content: "MISSING_HANDLE" });
-      if (toolResults.length === 1) {
-        return stream({ tool_calls: [{ index: 0, id: "status", type: "function", function: {
-          name: "subagent_control", arguments: args("subagent_control", { action: "status", id: handle }),
-        } }] });
-      }
-      if (toolResults.length === 2) {
-        return stream({ tool_calls: [{ index: 0, id: "stop", type: "function", function: {
-          name: "subagent_control", arguments: args("subagent_control", { action: "stop", id: handle }),
-        } }] });
-      }
-      parentDone = true;
-      return stream({ content: lastTool.includes("cancelled") ? "PARENT_DONE" : "STOP_FAILED" });
-    },
+test("strict Pi tool calls continue a saved child and return both blocking reports", async () => {
+  using fixture = realRpcFixture((body) => {
+    const text = JSON.stringify(body.messages);
+    if (!text.includes("PARENT_SENTINEL")) {
+      if (!text.includes("FOLLOW_UP")) return { content: "FIRST_FINDING" };
+      return { content: text.includes("FIRST_FINDING") ? "SECOND_FINDING" : "LOST_HISTORY" };
+    }
+    const reports = body.messages.filter((message: any) => message.role === "tool");
+    if (reports.length >= 2) return { content: "DONE" };
+    const decl = body.tools.map((t: any) => t.function ?? t).find((t: any) => t.name === "subagent");
+    const defaults = Object.fromEntries(Object.keys(decl.parameters.properties).map((key) => [key, null]));
+    const resume = /sa-\d+/.exec(JSON.stringify(reports))?.[0];
+    const args = reports.length ? { prompt: "FOLLOW_UP", resume } : { prompt: "FIRST_TASK", tools: [], persist: true };
+    return { tool_calls: [{ index: 0, id: "call_" + reports.length, type: "function", function: {
+      name: "subagent", arguments: JSON.stringify({ ...defaults, ...args }),
+    } }] };
   });
-  function stream(delta: any) {
-    const chunk = (part: any, finishReason: string | null) => `data: ${JSON.stringify({
-      id: "completion", object: "chat.completion.chunk", created: 0, model: "model",
-      choices: [{ index: 0, delta: part, finish_reason: finishReason }],
-      usage: finishReason ? { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } : undefined,
-    })}\n\n`;
-    return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, delta.tool_calls ? "tool_calls" : "stop") + "data: [DONE]\n\n", {
-      headers: { "Content-Type": "text/event-stream" },
-    });
-  }
-  let proc: ReturnType<typeof Bun.spawn> | undefined;
-  const saved = { ...process.env };
+  const { proc, events, errors, close } = await rpcParent(fixture.dir);
   try {
-    fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
-      baseUrl: `http://127.0.0.1:${server.port}/v1`, api: "openai-completions", apiKey: "test-only",
-      models: [{ id: "model", contextWindow: 128000, maxTokens: 1024, compat: { supportsStrictMode: true } }],
-    } } }));
-    process.env.HOME = dir;
-    process.env.PI_CODING_AGENT_DIR = dir;
-    process.env.PI_OFFLINE = "1";
-    process.env.PI_SKIP_VERSION_CHECK = "1";
-    delete process.env.PI_SUBAGENT_CLI;
-    const cli = path.resolve(import.meta.dir, "../node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
-    const extension = path.resolve(import.meta.dir, "../extensions/pi-subagents/index.ts");
-    proc = Bun.spawn([
-      "node", cli, "--mode", "json", "-p", "--no-session", "--extension", extension,
-      "--tools", "subagent,subagent_control", "--model", "fixture/model",
-      "PARENT_SENTINEL: delegate then inspect and stop.",
-    ], {
-      cwd: dir, env: { ...process.env, PI_SUBAGENT_DEPTH: "0" }, stdout: "pipe", stderr: "pipe",
+    proc.stdin.write(JSON.stringify({ type: "prompt", message: "PARENT_SENTINEL" }) + "\n");
+    const reports = [];
+    for await (const line of events) {
+      const event = JSON.parse(line);
+      if (event.type === "agent_settled") break;
+      if (event.type === "message_end" && event.message.role === "toolResult") {
+        reports.push(event.message.details?.results?.[0]);
+      }
+    }
+    expect(Buffer.concat(errors).toString()).toBe("");
+    expect(reports).toHaveLength(2);
+    expect(reports[0]).toMatchObject({ output: "FIRST_FINDING", resumable: true });
+    expect(reports[1]).toMatchObject({ output: "SECOND_FINDING", resumedFrom: reports[0].id, resumable: true });
+    expect(reports[1].id).not.toBe(reports[0].id);
+  } finally {
+    await close();
+  }
+}, 60_000);
+
+test("real RPC parent inspects and stops a background child through subagent_control", async () => {
+  const release = Promise.withResolvers<void>();
+  using fixture = realRpcFixture(async (body) => {
+    const text = JSON.stringify(body.messages);
+    if (!text.includes("PARENT_SENTINEL")) {
+      await release.promise;
+      return { content: "CHILD_NEVER_DONE" };
+    }
+    const call = (name: string, input: Record<string, unknown>, id: string) => ({
+      tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(input) } }],
     });
-    const stdout = new Response(proc.stdout as ReadableStream).text();
-    const stderr = new Response(proc.stderr as ReadableStream).text();
-    const deadline = setTimeout(() => proc?.kill(), 25_000);
-    const exit = await proc.exited;
-    clearTimeout(deadline);
-    const out = await stdout;
-    const err = await stderr;
-    expect({ exit, stderr: err }).toEqual({ exit: 0, stderr: "" });
-    expect(out).toContain("PARENT_DONE");
-    expect(extraRequest).toBe(false);
-    const events = out.trim().split("\n").map((line) => JSON.parse(line));
-    const controlResults = events.filter((event) => event.type === "message_end" && event.message.role === "toolResult" && event.message.toolName === "subagent_control");
-    expect(controlResults).toHaveLength(2);
-    expect(JSON.stringify(controlResults[0].message)).toContain("running");
-    expect(controlResults[1].message.details.results[0].status).toBe("cancelled");
-    const declaration = requests[0].tools.map((candidate: any) => candidate.function ?? candidate).find((candidate: any) => candidate.name === "subagent_control");
-    expect(declaration.description).toContain("Control subagent children");
+    const count = body.messages.filter((message: any) => message.role === "tool").length;
+    if (!count) return call("subagent", { prompt: "CHILD_SENTINEL", tools: [], background: true }, "spawn");
+    const id = /Started child (sa-\d+)/.exec(text)?.[1];
+    if (!id) return { content: "MISSING_HANDLE" };
+    if (count === 1) return call("subagent_control", { action: "status", id }, "inspect");
+    if (count === 2) return call("subagent_control", { action: "stop", id }, "stop");
+    return { content: "PARENT_DONE" };
+  });
+  const { proc, events, errors, close } = await rpcParent(fixture.dir);
+  try {
+    proc.stdin.write(JSON.stringify({ type: "prompt", message: "PARENT_SENTINEL" }) + "\n");
+    const statuses: string[] = [];
+    for await (const line of events) {
+      const event = JSON.parse(line);
+      if (event.type === "agent_settled") break;
+      if (event.type === "message_end" && event.message.role === "toolResult" && event.message.toolName === "subagent_control") {
+        statuses.push(event.message.details.results[0].status);
+      }
+      expect(event.message?.customType).not.toBe("subagent-result");
+    }
+    expect(Buffer.concat(errors).toString()).toBe("");
+    expect(statuses).toEqual(["running", "cancelled"]);
+    const declaration = fixture.requests[0].tools.map((tool: any) => tool.function ?? tool).find((tool: any) => tool.name === "subagent_control");
     expect(declaration.strict).toBe(true);
     expect(declaration.parameters.required).toContain("action");
+    expect(declaration.parameters.properties.action.enum).toEqual(["status", "steer", "stop"]);
   } finally {
-    releaseChild.resolve();
-    proc?.kill();
-    server.stop(true);
-    Object.assign(process.env, saved);
-    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
-    fs.rmSync(dir, { recursive: true, force: true });
+    release.resolve();
+    await close();
   }
-}, 30_000);
+}, 60_000);

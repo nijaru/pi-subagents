@@ -35,7 +35,9 @@ export class ChildRun {
       startupTimeoutMs?: number;
       onProgress?: (result: ChildResult) => void;
     } = {},
-  ) {}
+  ) {
+    this.sessionFile = task.resumeFile;
+  }
 
   private metadata() {
     const model = this.events.messageModel ?? this.effectiveModel ?? this.task.model;
@@ -43,6 +45,7 @@ export class ChildRun {
     return {
       id: this.handle, startedAt: this.startedAt, cwd: this.task.cwd, tools: [...this.task.tools],
       ...(this.task.label ? { label: this.task.label } : {}),
+      ...(this.task.resumedFrom ? { resumedFrom: this.task.resumedFrom } : {}),
       ...(model ? { model } : {}),
       ...(thinking ? { thinking } : {}),
     };

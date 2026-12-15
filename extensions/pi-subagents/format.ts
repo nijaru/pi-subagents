@@ -114,6 +114,8 @@ export function summaryLine(result: ChildResult): string {
   const details = [
     activity, running ? `${duration(result)} elapsed` : duration(result),
     tokens ? `${tokens.toLocaleString("en-US")} tok` : "", result.model,
+    result.resumedFrom && `from ${result.resumedFrom}`,
+    result.continuedBy ? `continued as ${result.continuedBy}` : result.resumable && "resumable",
   ].filter(Boolean).join(" · ");
   return `${result.id}${label} [${result.status}]${details ? ` · ${details}` : ""}`;
 }

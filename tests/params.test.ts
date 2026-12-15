@@ -42,16 +42,23 @@ test("subagent schema accepts minimal params and rejects invalid ones", () => {
   expect(() => validateSubagent({ prompt: "ok", cwd: "  " })).toThrow("cwd must not be blank");
 });
 
+test("resume accepts a saved handle, not paths or launch overrides", () => {
+  validateSubagent({ prompt: "continue", resume: "sa-1", background: true, label: "follow-up" });
+  expect(() => validateSubagent({ prompt: "continue", resume: "/tmp/session.jsonl" })).toThrow("handle");
+  expect(() => validateSubagent({ prompt: "continue", resume: "sa-1", tools: [] })).toThrow("omit tools");
+  expect(Check(ControlParamsSchema, { action: "send", id: "sa-1", message: "x" })).toBe(false);
+});
+
 test("control validation enforces action-specific fields", () => {
   validateControl({ action: "status" });
   validateControl({ action: "status", id: "sa-1" });
-  validateControl({ action: "send", id: "sa-1", message: "next" });
+  validateControl({ action: "steer", id: "sa-1", message: "next" });
   validateControl({ action: "stop", id: "sa-1" });
-  expect(() => validateControl({ action: "status", message: "x" })).toThrow("only accepted by send");
-  expect(() => validateControl({ action: "send", id: "sa-1" })).toThrow("non-blank message");
-  expect(() => validateControl({ action: "send", id: "sa-1", message: "  " })).toThrow("non-blank message");
-  expect(() => validateControl({ action: "send", message: "x" })).toThrow("requires id");
-  expect(() => validateControl({ action: "stop", id: "sa-1", message: "x" })).toThrow("only accepted by send");
+  expect(() => validateControl({ action: "status", message: "x" })).toThrow("only accepted by steer");
+  expect(() => validateControl({ action: "steer", id: "sa-1" })).toThrow("non-blank message");
+  expect(() => validateControl({ action: "steer", id: "sa-1", message: "  " })).toThrow("non-blank message");
+  expect(() => validateControl({ action: "steer", message: "x" })).toThrow("requires id");
+  expect(() => validateControl({ action: "stop", id: "sa-1", message: "x" })).toThrow("only accepted by steer");
   expect(() => validateControl({ action: "stop" })).toThrow("requires id");
 });
 
@@ -135,11 +142,11 @@ test("resume validates the saved session workspace", () => {
   fs.writeFileSync(session, JSON.stringify({ type: "session", version: 3, id: "s", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir }) + "\n");
   try {
     withEnv({ PI_SUBAGENT_CLI: cli }, () => {
-      const resumed = getRpcInvocation({ id: "run-5", prompt: "p", cwd: dir, tools: [], resume: session });
+      const resumed = getRpcInvocation({ id: "run-5", prompt: "p", cwd: dir, tools: [], resumeFile: session });
       expect(resumed.sessionFile).toBe(canonicalSession(session));
       expect(resumed.args).toEqual(expect.arrayContaining(["--session", resumed.sessionFile]));
-      expect(() => getRpcInvocation({ id: "run-6", prompt: "p", cwd: other, tools: [], resume: session })).toThrow("does not match requested cwd");
-      expect(() => getRpcInvocation({ id: "run-7", prompt: "p", cwd: dir, tools: [], resume: path.join(dir, "missing.jsonl") })).toThrow("does not exist");
+      expect(() => getRpcInvocation({ id: "run-6", prompt: "p", cwd: other, tools: [], resumeFile: session })).toThrow("does not match requested cwd");
+      expect(() => getRpcInvocation({ id: "run-7", prompt: "p", cwd: dir, tools: [], resumeFile: path.join(dir, "missing.jsonl") })).toThrow("does not exist");
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

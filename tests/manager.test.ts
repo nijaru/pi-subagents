@@ -60,7 +60,7 @@ test("foreground child runs, returns final text, captures usage, and stays lean"
     const capture = captureFiles(dir)[0]!;
     expect(capture.depth).toBe("1");
     expect(capture.args).toEqual(expect.arrayContaining(["--no-extensions", "--no-mcp", "--no-tools", "--no-session", "--model", "fixture/model"]));
-    expect(await manager.join(started.handle)).toMatchObject({ status: "completed" });
+    expect(manager.inspect(started.handle)).toMatchObject({ status: "completed" });
   });
 });
 
@@ -73,7 +73,7 @@ test("background completion calls the notification hook once", async () => {
     expect(backgrounds).toHaveLength(1);
     expect(backgrounds[0]).toMatchObject({ id: started.handle, label: "slow task", status: "completed", output: "SLOW_DONE" });
     expect(usages).toHaveLength(1);
-    expect(manager.status(started.handle)[0]).toMatchObject({ status: "completed", output: "SLOW_DONE" });
+    expect(manager.inspect(started.handle)).toMatchObject({ status: "completed", output: "SLOW_DONE" });
   });
 });
 
@@ -105,17 +105,16 @@ test("failure, incomplete, cancellation, EOF, exit, and malformed output are pre
     const malformed = await run("SCENARIO_MALFORMED");
     expect(malformed.status).toBe("failed");
     expect(malformed.error).toContain("malformed JSON");
-    expect(manager.status().length).toBeGreaterThanOrEqual(6);
+    expect(manager.list().length).toBeGreaterThanOrEqual(6);
   });
 });
 
-test("send steers a running child", async () => {
+test("steer targets only the active run", async () => {
   await withManager(async ({ manager, start }) => {
     const started = start("SCENARIO_STEER");
-    const steered = await manager.send(started.handle, "change plan");
-    expect(steered.mode).toBe("steered");
-    expect(steered.result.status).toBe("running");
-    const result = await manager.join(started.handle);
+    const steered = await manager.steer(started.handle, "change plan");
+    expect(steered.status).toBe("running");
+    const result = await started.done;
     expect(result.status).toBe("completed");
     expect(result.output).toContain("STEERED:change plan");
   });
@@ -125,11 +124,11 @@ test("steering can detach during startup and remaining callers wake on stop", as
   await withManager(async ({ start, manager }) => {
     const child = start("SCENARIO_PREFLIGHT");
     const controller = new AbortController();
-    const cancelled = manager.send(child.handle, "first", controller.signal);
-    const waiting = manager.send(child.handle, "second");
+    const cancelled = manager.steer(child.handle, "first", controller.signal);
+    const waiting = manager.steer(child.handle, "second");
     controller.abort();
     await expect(cancelled).rejects.toThrow();
-    expect(manager.status(child.handle)[0]?.status).toBe("running");
+    expect(manager.inspect(child.handle).status).toBe("running");
     const stopped = manager.stop(child.handle);
     await expect(waiting).rejects.toThrow("no longer running");
     expect((await stopped).status).toBe("cancelled");
@@ -139,7 +138,7 @@ test("steering can detach during startup and remaining callers wake on stop", as
 test("stop cancels a running child and returns its final report; repeat stop is safe", async () => {
   await withManager(async ({ manager, start }) => {
     const started = start("SCENARIO_STALL");
-    expect((await manager.status(started.handle))[0]!.status).toBe("running");
+    expect(manager.inspect(started.handle).status).toBe("running");
     const stopped = await manager.stop(started.handle);
     expect(stopped.status).toBe("cancelled");
     expect(stopped.error).toContain("cancelled");
@@ -147,7 +146,7 @@ test("stop cancels a running child and returns its final report; repeat stop is 
   });
 });
 
-test("persisted child session resumes in the background on send", async () => {
+test("resume creates a distinct background run on the saved conversation", async () => {
   await withManager(async ({ dir, manager, backgrounds, start }) => {
     const started = start("SCENARIO_OK", { persist: true });
     const first = await started.done;
@@ -155,29 +154,43 @@ test("persisted child session resumes in the background on send", async () => {
     expect(first.sessionFile).toBeDefined();
     expect(fs.existsSync(first.sessionFile!)).toBe(true);
 
-    const resumed = await manager.send(started.handle, "SCENARIO_OK follow-up");
-    expect(resumed.mode).toBe("resumed");
-    expect(resumed.result).toMatchObject({ id: started.handle, status: "running" });
-    const second = await manager.join(started.handle);
+    const resumed = manager.start({ resume: started.handle, prompt: "SCENARIO_OK follow-up", background: true });
+    expect(resumed.handle).not.toBe(started.handle);
+    expect(resumed.snapshot).toMatchObject({ resumedFrom: started.handle, status: "running" });
+    const second = await resumed.done;
     expect(second.status).toBe("completed");
     expect(second.output).toContain("SCENARIO_OK follow-up");
     expect(second.sessionFile).toBe(first.sessionFile);
     const deadline = Date.now() + 5_000;
     while (backgrounds.length < 1 && Date.now() < deadline) await Bun.sleep(20);
     expect(backgrounds).toHaveLength(1);
-    expect(backgrounds[0]!.id).toBe(started.handle);
+    expect(backgrounds[0]!.id).toBe(resumed.handle);
     const captures = captureFiles(dir);
     expect(captures).toHaveLength(2);
     expect(captures.some((capture) => capture.args.includes("--session") && capture.args.includes(first.sessionFile!))).toBe(true);
   });
 });
 
-test("send on an unpersisted stopped child explains how to save it", async () => {
+test("resume pins the original defaults without reusing one-shot project approval", async () => {
+  await withManager(async ({ dir, manager, start }) => {
+    const child = start("FIRST", { trustProject: true, persist: true });
+    expect((await child.done).resumable).toBe(true);
+    const next = manager.start({ resume: child.handle, prompt: "SECOND", background: false });
+    expect((await next.done).status).toBe("completed");
+    const launches = captureFiles(dir);
+    expect(launches.filter(({ args }) => args.includes("--approve"))).toHaveLength(1);
+    const resumed = launches.find(({ args }) => !args.includes("--approve"));
+    expect(resumed.args).toEqual(expect.arrayContaining(["--extension", "--thinking", "medium"]));
+  });
+});
+
+test("resume rejects ephemeral children and steering never restarts them", async () => {
   await withManager(async ({ manager, start }) => {
     const started = start("SCENARIO_OK");
     await started.done;
-    await expect(manager.send(started.handle, "next")).rejects.toThrow("persist: true");
-    await expect(manager.send("sa-999999", "next")).rejects.toThrow("Unknown child");
+    expect(() => manager.start({ resume: started.handle, prompt: "next", background: false })).toThrow("persist: true");
+    await expect(manager.steer(started.handle, "next")).rejects.toThrow("finished");
+    await expect(manager.steer("sa-999999", "next")).rejects.toThrow("Unknown child");
   });
 });
 
@@ -187,10 +200,10 @@ test("admission caps active children and status/prune manage retained records", 
     for (let i = 0; i < 4; i++) handles.push(start(`SCENARIO_STALL ${i}`, { background: true }).handle);
     expect(() => start("SCENARIO_OK")).toThrow("maximum 4");
     for (const handle of handles) await manager.stop(handle);
-    expect(manager.status()).toHaveLength(4);
+    expect(manager.list()).toHaveLength(4);
     expect(manager.pruneFinished()).toBe(4);
-    expect(manager.status()).toEqual([]);
-    expect(() => manager.status("sa-missing")).toThrow("Unknown child");
+    expect(manager.list()).toEqual([]);
+    expect(() => manager.inspect("sa-missing")).toThrow("Unknown child");
   });
 });
 
@@ -199,7 +212,7 @@ test("shutdown cancels active children, skips notifications, and rejects new sta
     start("SCENARIO_STALL", { background: true });
     start("SCENARIO_STALL", { background: true });
     await manager.close();
-    expect(manager.status()).toEqual([]);
+    expect(manager.list()).toEqual([]);
     expect(backgrounds).toEqual([]);
     expect(() => start("SCENARIO_OK")).toThrow("closing");
   });
@@ -225,23 +238,35 @@ test("stop claims a completed report before the background batch flushes", async
   });
 });
 
-test("resume returns the pending previous report and only delivers the new run", async () => {
+test("a continuation transfers ownership once without overwriting earlier reports", async () => {
   await withManager(async ({ manager, backgrounds, start }) => {
     const child = start("FIRST", { background: true, persist: true });
+    const resume = (id: string) => manager.start({ resume: id, prompt: "SECOND", background: false });
+    expect(() => resume(child.handle)).toThrow("still running");
     const first = await child.done;
-    const resumed = await manager.send(child.handle, "SECOND");
-    expect(resumed.previous).toEqual(first);
-    const second = await manager.join(child.handle);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(backgrounds).toEqual([second]);
+    await expect(manager.steer(child.handle, "unexpected")).rejects.toThrow("finished");
+    const next = resume(child.handle);
+    expect(() => resume(child.handle)).toThrow(next.handle);
+    expect(await manager.stop(child.handle)).toMatchObject({ output: first.output, continuedBy: next.handle });
+    const second = await next.done;
+    expect(second.output).toContain("SECOND");
+    expect(first.resumable).toBe(true);
+    expect(manager.inspect(child.handle).output).toBe(first.output);
+    expect(manager.inspect(child.handle).resumable).toBeUndefined();
+    expect(manager.list().find((row) => row.id === next.handle)?.resumable).toBe(true);
+    expect(manager.inspect(next.handle).resumedFrom).toBe(child.handle);
+    expect(manager.list().every((row) => !row.output && !row.sessionFile)).toBe(true);
+    expect(() => resume(child.handle)).toThrow(next.handle);
+    expect((await resume(next.handle).done).sessionFile).toBe(first.sessionFile);
+    expect(backgrounds).toEqual([]);
   });
 });
 
 test("disarmBackground suppresses pending background delivery without stopping children", async () => {
   await withManager(async ({ manager, backgrounds, start }) => {
     const started = start("SCENARIO_SLOW", { background: true });
-    expect(manager.disarmBackground()).toBe(1);
-    const result = await manager.join(started.handle);
+    manager.disarmBackground();
+    const result = await started.done;
     expect(result.status).toBe("completed");
     await Bun.sleep(50);
     expect(backgrounds).toEqual([]);

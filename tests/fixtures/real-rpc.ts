@@ -35,7 +35,7 @@ export function realRpcFixture(respond: (body: any) => Delta | Response | Promis
   try {
     fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
       baseUrl: `http://127.0.0.1:${server.port}/v1`, api: "openai-completions", apiKey: "test-only",
-      models: [{ id: "model", contextWindow: 128000, maxTokens: 1024 }],
+      models: [{ id: "model", contextWindow: 128000, maxTokens: 1024, compat: { supportsStrictMode: true } }],
     } } }));
     process.env.PI_CODING_AGENT_DIR = dir;
     process.env.PI_SUBAGENT_SESSION_DIR = path.join(dir, "sessions");

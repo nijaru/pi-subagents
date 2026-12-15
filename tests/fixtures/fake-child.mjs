@@ -168,6 +168,9 @@ process.stdin.on("data", (chunk) => {
       } else if (startupMode === "error") {
         responseError(command.id, "get_state", "startup exploded");
       } else {
+        if (args.includes("--extension")) {
+          send({ type: "extension_ui_request", id: "guard", method: "setStatus", statusKey: "pi-subagents:tools", statusText: "ready" });
+        }
         const modelArg = argValue("--model") ?? "fixture/model";
         const separator = modelArg.indexOf("/");
         const provider = separator > 0 ? modelArg.slice(0, separator) : "fixture";

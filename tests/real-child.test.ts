@@ -79,7 +79,7 @@ test("parallel real children preserve both answers when one is steered", async (
     const other = start("OTHER_TASK");
     await Promise.race([bothStarted.promise, first.done, other.done]);
     expect(fixture.requests).toHaveLength(2);
-    expect((await manager.send(first.handle, "ALSO_CHECK")).mode).toBe("steered");
+    expect((await manager.steer(first.handle, "ALSO_CHECK")).status).toBe("running");
     release.resolve();
     expect((await first.done).output).toBe("FIRST_FINDINGS\n\nSECOND_FINDINGS");
     expect((await other.done).output).toBe("OTHER_ANSWER");
@@ -89,7 +89,7 @@ test("parallel real children preserve both answers when one is steered", async (
   }
 }, 30_000);
 
-test("real persistent child resumes with session history on send", async () => {
+test("real child resumes with history in a new blocking run", async () => {
   using fixture = realRpcFixture((body) => {
     const text = JSON.stringify(body.messages);
     if (text.includes("SECOND_TURN")) return { content: "SECOND_ANSWER" };
@@ -106,13 +106,15 @@ test("real persistent child resumes with session history on send", async () => {
     expect(first.sessionFile).toBeDefined();
     expect(fs.existsSync(first.sessionFile!)).toBe(true);
 
-    await expect(manager.send(started.handle, "CANCELLED", AbortSignal.abort())).rejects.toThrow("cancelled");
-    expect(manager.status(started.handle)[0]?.status).toBe("completed");
+    const options = { resume: started.handle, prompt: "SECOND_TURN", background: false };
+    expect(() => manager.start(options, AbortSignal.abort())).toThrow("cancelled");
+    expect(manager.inspect(started.handle).status).toBe("completed");
     expect(fixture.requests).toHaveLength(1);
-    const resumed = await manager.send(started.handle, "SECOND_TURN");
-    expect(resumed.mode).toBe("resumed");
-    expect(resumed.result.status).toBe("running");
-    const second = await manager.join(started.handle);
+
+    const resumed = manager.start(options);
+    expect(resumed.handle).not.toBe(started.handle);
+    const second = await resumed.done;
+    expect(manager.inspect(started.handle).output).toBe("FIRST_ANSWER");
     expect(second.status).toBe("completed");
     expect(second.output).toBe("SECOND_ANSWER");
     expect(second.sessionFile).toBe(first.sessionFile);

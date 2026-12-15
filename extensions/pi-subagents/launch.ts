@@ -97,9 +97,9 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
   else args.push("--no-extensions", "--no-mcp");
 
   let sessionFile: string | undefined;
-  if (task.resume !== undefined) {
-    if (!fs.existsSync(task.resume)) throw new Error(`Child session to resume does not exist: ${task.resume}`);
-    sessionFile = canonicalSession(task.resume);
+  if (task.resumeFile !== undefined) {
+    if (!fs.existsSync(task.resumeFile)) throw new Error(`Child session to resume does not exist: ${task.resumeFile}`);
+    sessionFile = canonicalSession(task.resumeFile);
     const savedCwd = sessionCwd(sessionFile);
     if (!savedCwd) throw new Error(`Cannot verify the workspace of session ${sessionFile}.`);
     if (fs.realpathSync.native(savedCwd) !== fs.realpathSync.native(task.cwd)) {
