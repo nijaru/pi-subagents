@@ -2,8 +2,7 @@
 import { stripVTControlCharacters } from "node:util";
 import type { AgentToolResult, MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, type Component } from "@earendil-works/pi-tui";
-import { utf8Prefix } from "./format.ts";
-import { MAX_INLINE_OUTPUT_BYTES } from "./limits.ts";
+import { summaryLine, utf8Prefix } from "./format.ts";
 import type { ChildResult, SubagentDetails } from "./types.ts";
 
 export function stripTerminalControls(value: string): string {
@@ -15,14 +14,8 @@ function oneLine(value: string, limit = 320): string {
 }
 
 function summary(child: ChildResult): string {
-  const name = oneLine(child.id);
-  const state = child.status === "running" && child.activity ? `running · ${child.activity}` : child.status;
-  const tool = child.status === "running" && child.currentTool ? ` (${oneLine(child.currentTool, 64)})` : "";
-  return `${name} [${state}${tool}]${child.label ? ` · ${oneLine(child.label)}` : ""}`;
-}
-
-export function childListText(results: readonly ChildResult[]): string {
-  return results.map(summary).join("\n");
+  const reason = child.error ? ` · ${oneLine(child.error, 160)}` : "";
+  return oneLine(summaryLine(child) + reason, 640);
 }
 
 function lines(rows: string[]): Component {
@@ -50,10 +43,9 @@ export function renderChildResult(result: AgentToolResult<SubagentDetails>, { ex
   const entry = Array.isArray(content) ? content[0] : undefined;
   const rawText = entry?.type === "text" && typeof entry.text === "string" ? entry.text
     : typeof content === "string" ? content : "(no output)";
-  const text = utf8Prefix(stripTerminalControls(rawText), MAX_INLINE_OUTPUT_BYTES);
-  if (expanded) return new Text(text, 0, 0);
+  if (expanded) return new Text(stripTerminalControls(rawText), 0, 0);
   const children = resultsFrom(result.details);
-  return lines(children.length ? children.map(summary) : [oneLine(text)]);
+  return lines(children.length ? children.map(summary) : [oneLine(rawText)]);
 }
 
 export const renderChildNotice: MessageRenderer = (message, { expanded, outputPad }) => {
@@ -62,5 +54,5 @@ export const renderChildNotice: MessageRenderer = (message, { expanded, outputPa
     return new Text(children.map(summary).join("\n"), outputPad, 0);
   }
   const text = typeof message.content === "string" ? message.content : "Subagent report ready.";
-  return new Text(utf8Prefix(stripTerminalControls(text), MAX_INLINE_OUTPUT_BYTES), outputPad, 0);
+  return new Text(stripTerminalControls(text), outputPad, 0);
 };

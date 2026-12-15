@@ -1,83 +1,65 @@
 /** Sole owner of one child RPC process: launch, events, steering, cancellation, cleanup, and final result. */
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import { ChildEvents, type ChildEnd } from "./events.ts";
 import { boundedError, finalizeOutput } from "./format.ts";
 import { GUARD_STATUS, STARTUP_TIMEOUT_MS } from "./limits.ts";
-import { childEnvironment, getRpcInvocation, type RpcInvocation } from "./launch.ts";
+import { childEnvironment, getRpcInvocation } from "./launch.ts";
 import { ChildRpc, type ChildEvent } from "./rpc.ts";
 import type { ChildResult, ChildTask } from "./types.ts";
 
-export interface ChildRun {
-  readonly done: Promise<ChildResult>;
-  start(): void;
-  cancel(): void;
-  steer(message: string, signal?: AbortSignal): Promise<void>;
-  snapshot(): ChildResult;
-}
+type Phase = "starting" | "submitting" | "running" | "stopping";
 
-interface ReadyWaiter {
-  resolve(): void;
-  reject(error: Error): void;
-}
-
-type Phase = "starting" | "submitting" | "running" | "stopping" | "finished";
-
-export interface StartChildOptions {
-  startupTimeoutMs?: number;
-}
-
-export function createChild(task: ChildTask, handle: string, options: StartChildOptions = {}): ChildRun {
-  return new RpcChildRun(task, handle, options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
-}
-
-class RpcChildRun implements ChildRun {
+export class ChildRun {
   private readonly events = new ChildEvents();
-  private readonly completion = Promise.withResolvers<ChildResult>();
-  private readonly ended = Promise.withResolvers<undefined>();
-  private readonly readyWaiters = new Set<ReadyWaiter>();
+  private readonly ended = Promise.withResolvers<ChildEnd>();
+  private readonly readiness = new EventTarget();
   private readonly startedAt = Date.now();
   private phase: Phase = "starting";
-  private endInfo?: ChildEnd;
   private child?: ChildProcess;
   private rpc?: ChildRpc;
-  private invocation?: RpcInvocation;
-  private finalResult?: ChildResult;
+  private sessionFile?: string;
   private guardStatus?: string;
   private effectiveModel?: string;
   private effectiveThinking?: ChildTask["thinking"];
-  private started = false;
 
-  readonly done = this.completion.promise;
+  // The registry installs the handle and join listeners before any process or
+  // progress callback can run. A synchronous stop can cancel before spawn.
+  readonly done = Promise.resolve().then(() => this.execute());
 
   constructor(
     private readonly task: ChildTask,
     private readonly handle: string,
-    private readonly startupTimeoutMs: number,
+    private readonly options: {
+      startupTimeoutMs?: number;
+      onProgress?: (result: ChildResult) => void;
+    } = {},
   ) {}
 
-  start(): void {
-    if (this.started) throw new Error("Child execution has already started.");
-    this.started = true;
-    void this.execute();
+  private metadata() {
+    const model = this.events.messageModel ?? this.effectiveModel ?? this.task.model;
+    const thinking = this.effectiveThinking ?? this.task.thinking;
+    return {
+      id: this.handle, startedAt: this.startedAt, cwd: this.task.cwd, tools: [...this.task.tools],
+      ...(this.task.label ? { label: this.task.label } : {}),
+      ...(model ? { model } : {}),
+      ...(thinking ? { thinking } : {}),
+    };
   }
 
   snapshot(): ChildResult {
-    if (this.finalResult) return structuredClone(this.finalResult);
-    const activity = this.events.activity;
-    const currentTool = this.events.currentTool;
+    const { activity, currentTool, usageSnapshot } = this.events;
     return {
-      id: this.handle,
-      ...(this.task.label ? { label: this.task.label } : {}),
-      status: "running",
-      startedAt: this.startedAt,
-      ...((this.effectiveModel ?? this.task.model) ? { model: this.effectiveModel ?? this.task.model } : {}),
-      ...((this.effectiveThinking ?? this.task.thinking) ? { thinking: this.effectiveThinking ?? this.task.thinking } : {}),
-      tools: [...this.task.tools],
-      cwd: this.task.cwd,
+      ...this.metadata(), status: "running",
       ...(activity ? { activity } : {}),
       ...(currentTool ? { currentTool } : {}),
+      ...(usageSnapshot ? { usage: usageSnapshot } : {}),
     };
+  }
+
+  private progress(): void {
+    try { this.options.onProgress?.(this.snapshot()); } catch { /* UI failures cannot end child work. */ }
   }
 
   cancel(): void {
@@ -85,37 +67,12 @@ class RpcChildRun implements ChildRun {
   }
 
   async steer(message: string, signal?: AbortSignal): Promise<void> {
-    if (this.phase === "stopping" || this.phase === "finished" || this.endInfo) {
-      throw new Error("Child is no longer running.");
+    if (this.phase === "starting" || this.phase === "submitting") {
+      await once(this.readiness, "ready", { signal });
     }
-    await this.waitReady(signal);
     if (this.phase !== "running" || !this.rpc) throw new Error("Child is no longer running.");
     const response = await this.rpc.request({ type: "steer", message: `Steering instruction:\n\n${message}` }, signal);
     if (response.data?.disposition !== "queued") throw new Error("Child handled steering without queuing it.");
-  }
-
-  private waitReady(signal?: AbortSignal): Promise<void> {
-    if (this.phase === "running") return Promise.resolve();
-    if (this.phase === "stopping" || this.phase === "finished") return Promise.reject(new Error("Child is no longer running."));
-    if (signal?.aborted) return Promise.reject(new Error("Steering cancelled; child continues."));
-    return new Promise((resolve, reject) => {
-      const waiter: ReadyWaiter = {
-        resolve: () => { finish(); resolve(); },
-        reject: (error) => { finish(); reject(error); },
-      };
-      const abort = () => { finish(); reject(new Error("Steering cancelled; child continues.")); };
-      const finish = () => {
-        this.readyWaiters.delete(waiter);
-        signal?.removeEventListener("abort", abort);
-      };
-      signal?.addEventListener("abort", abort, { once: true });
-      this.readyWaiters.add(waiter);
-    });
-  }
-
-  private wakeReady(): void {
-    for (const waiter of this.readyWaiters) waiter.resolve();
-    this.readyWaiters.clear();
   }
 
   private fail(error: unknown): void {
@@ -125,17 +82,15 @@ class RpcChildRun implements ChildRun {
 
   /** First terminal cause wins; later failures/cancellations are ignored. */
   private end(info: ChildEnd): void {
-    if (this.phase === "stopping" || this.phase === "finished") return;
+    if (this.phase === "stopping") return;
     this.phase = "stopping";
-    this.endInfo = info;
     this.rpc?.close();
-    for (const waiter of this.readyWaiters) waiter.reject(new Error("Child is no longer running."));
-    this.readyWaiters.clear();
-    this.ended.resolve(undefined);
+    this.readiness.dispatchEvent(new Event("ready"));
+    this.ended.resolve(info);
   }
 
   private handleEvent(event: ChildEvent): void {
-    if (this.phase === "stopping" || this.phase === "finished") return;
+    if (this.phase === "stopping") return;
     switch (event.type) {
       case "extension_ui_request":
         if (event.method === "setStatus" && event.statusKey === GUARD_STATUS) {
@@ -157,11 +112,12 @@ class RpcChildRun implements ChildRun {
     }
     // Startup extension work precedes our prompt and is not task output.
     if (this.phase === "starting") return;
-    this.events.accept(event);
+    if (this.events.accept(event)) this.progress();
   }
 
   private async initialize(): Promise<void> {
-    const invocation = this.invocation = getRpcInvocation(this.task);
+    const invocation = getRpcInvocation(this.task);
+    this.sessionFile = invocation.sessionFile;
     const env = childEnvironment(this.task.id, this.task.cwd, this.task.tools);
     const child = this.child = spawn(invocation.command, invocation.args, {
       cwd: this.task.cwd, env, shell: false, detached: true, stdio: ["pipe", "pipe", "pipe"],
@@ -176,15 +132,19 @@ class RpcChildRun implements ChildRun {
       // Buffered terminal events outrank an unexpected-exit diagnosis.
       void drain(rpc).then(() => this.fail(new Error(`Child RPC exited before completion (code=${code ?? "null"} signal=${signal ?? "null"}).`)));
     });
-    const stateResponse = await rpc.request({ type: "get_state" }, undefined, this.startupTimeoutMs);
+    const stateResponse = await rpc.request({ type: "get_state" }, undefined, this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
     if (this.phase !== "starting") return;
     if (invocation.configured && this.guardStatus !== "ready") {
-      throw new Error(this.guardStatus || "Child tool guard did not confirm readiness.");
+      throw new Error(this.guardStatus
+        ? `${this.guardStatus}. Check that these tools load in the child's workspace, not just the parent.`
+        : "Child tool guard did not load. Check the child Pi installation and extension errors.");
     }
     const state = stateResponse.data;
-    if (!state?.model) throw new Error("Child has no selected model.");
+    if (!state?.model) throw new Error("Child has no selected model. Specify provider/model-id or configure a default model in Pi.");
     const model = `${state.model.provider}/${state.model.id}`;
-    if (this.task.model && model !== this.task.model) throw new Error(`Child model ${model} does not match requested ${this.task.model}.`);
+    if (this.task.model && model !== this.task.model) {
+      throw new Error(`Child selected ${model} instead of ${this.task.model}. Check that the requested provider and model are available in the child configuration.`);
+    }
     if (this.task.thinking !== undefined && state.thinkingLevel !== this.task.thinking) {
       throw new Error(`Child thinking ${state.thinkingLevel} does not match requested ${this.task.thinking}.`);
     }
@@ -195,47 +155,28 @@ class RpcChildRun implements ChildRun {
     if (this.phase !== "submitting") return;
     if (response.data?.disposition !== "started") throw new Error("Child did not start the submitted task.");
     this.phase = "running";
-    this.wakeReady();
+    this.readiness.dispatchEvent(new Event("ready"));
   }
 
-  private async execute(): Promise<void> {
+  private async execute(): Promise<ChildResult> {
     try {
-      await this.initialize();
+      if (this.phase === "starting") this.progress();
+      if (this.phase === "starting") await this.initialize();
     } catch (error) {
       this.fail(error);
     }
-    await this.ended.promise;
-    const child = this.child;
-    const rpc = this.rpc;
-    rpc?.close();
-    const cleanupWarning = await stopProcess(child);
-    const outcome = this.events.finish(this.endInfo ?? { kind: "failure", message: "Child ended without a settlement." }, rpc?.diagnostics ?? "");
-    if (cleanupWarning) outcome.error = [outcome.error, cleanupWarning].filter(Boolean).join("\n");
-    const finalized = finalizeOutput(outcome.output, this.handle);
-    const model = this.events.messageModel ?? this.effectiveModel ?? this.task.model;
-    const thinking = this.effectiveThinking ?? this.task.thinking;
-    const sessionFile = this.invocation?.sessionFile;
-    const result: ChildResult = {
-      id: this.handle,
-      ...(this.task.label ? { label: this.task.label } : {}),
-      status: outcome.status,
-      output: finalized.output,
-      ...(finalized.outputFile ? { outputFile: finalized.outputFile } : {}),
-      ...(outcome.error ? { error: outcome.error } : {}),
+    const end = await this.ended.promise;
+    const cleanupWarning = await stopProcess(this.child);
+    const outcome = this.events.finish(end, this.rpc?.diagnostics ?? "");
+    const error = [outcome.error, cleanupWarning].filter(Boolean).join("\n");
+    const sessionFile = this.sessionFile;
+    return {
+      ...this.metadata(), status: outcome.status, finishedAt: Date.now(),
+      ...finalizeOutput(outcome.output, this.handle),
+      ...(error ? { error } : {}),
       ...(!cleanupWarning && sessionFile && fs.existsSync(sessionFile) ? { sessionFile } : {}),
-      ...(model ? { model } : {}),
-      ...(thinking ? { thinking } : {}),
-      tools: [...this.task.tools],
-      cwd: this.task.cwd,
-      startedAt: this.startedAt,
-      finishedAt: Date.now(),
       ...(outcome.usage ? { usage: outcome.usage } : {}),
     };
-    this.finalResult = result;
-    this.phase = "finished";
-    this.rpc = undefined;
-    this.child = undefined;
-    this.completion.resolve(structuredClone(result));
   }
 }
 

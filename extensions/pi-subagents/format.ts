@@ -104,19 +104,18 @@ function duration(result: ChildResult): string {
   return formatElapsed(Math.max(0, end - result.startedAt));
 }
 
-function header(result: ChildResult): string {
-  const label = result.label ? ` "${result.label}"` : "";
-  const elapsed = result.status === "running" ? `${duration(result)} elapsed` : duration(result);
-  const details = [elapsed, result.model].filter(Boolean).join(" · ");
-  return `${result.id}${label} [${result.status}]${details ? ` · ${details}` : ""}`;
-}
-
 export function summaryLine(result: ChildResult): string {
-  const line = header(result);
-  if (result.status === "running" && result.activity) {
-    return `${line} · ${result.activity}${result.currentTool ? ` (${result.currentTool})` : ""}`;
-  }
-  return line;
+  const label = result.label ? ` "${result.label}"` : "";
+  const running = result.status === "running";
+  const activity = running && result.activity
+    ? `${result.activity}${result.currentTool ? ` (${result.currentTool})` : ""}`
+    : "";
+  const tokens = result.usage?.totalTokens;
+  const details = [
+    activity, running ? `${duration(result)} elapsed` : duration(result),
+    tokens ? `${tokens.toLocaleString("en-US")} tok` : "", result.model,
+  ].filter(Boolean).join(" · ");
+  return `${result.id}${label} [${result.status}]${details ? ` · ${details}` : ""}`;
 }
 
 export function reportText(result: ChildResult): string {

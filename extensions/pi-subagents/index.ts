@@ -1,23 +1,20 @@
 /** Extension entry point: two tools, background report delivery, the /subagents command, and rendering. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { Check, Errors } from "typebox/value";
 import { boundedError, reportText, statusText, summaryLine } from "./format.ts";
 import { isChildProcess } from "./launch.ts";
 import { SubagentManager } from "./manager.ts";
 import {
-  ControlParamsSchema, SubagentParamsSchema, resolveCwd, selectTools, validateControl, validateSubagent,
-  type ControlParams, type SubagentParams,
+  ControlParamsSchema, SubagentParamsSchema, resolveLaunch, validateControl,
 } from "./params.ts";
-import { renderChildCall, renderChildNotice, renderChildResult } from "./render.ts";
-import { failed, type ChildResult, type ThinkingLevel } from "./types.ts";
+import { renderChildCall, renderChildNotice, renderChildResult, stripTerminalControls } from "./render.ts";
+import { failed, type ChildResult } from "./types.ts";
 
-function invalid(schema: typeof SubagentParamsSchema | typeof ControlParamsSchema, params: unknown): never {
-  if (!Check(schema, params)) {
-    const error = Errors(schema, params)[0]!;
-    throw new Error(`Invalid subagent parameters: ${error.instancePath || "/"} ${error.message}`);
-  }
-  throw new Error("Invalid subagent parameters.");
+function checkParams(schema: typeof SubagentParamsSchema | typeof ControlParamsSchema, params: unknown): void {
+  if (isChildProcess()) throw new Error("Children are leaves; nested subagent calls are not supported.");
+  if (Check(schema, params)) return;
+  const error = Errors(schema, params)[0]!;
+  throw new Error(`Invalid subagent parameters: ${error.instancePath || "/"} ${error.message}`);
 }
 
 function toolResult(results: ChildResult[], text: string, isError = results.some(failed)) {
@@ -83,53 +80,23 @@ export default function (pi: ExtensionAPI) {
     executionMode: "parallel",
     promptSnippet: "Delegate a fresh child: blocking by default, or background=true with a completion report.",
     promptGuidelines: [
-      "Use subagent for independent work that benefits from a fresh context: give each child evidence, scope, constraints, expected output, and checks. Keep routine or tightly coupled work local and verify results yourself.",
-      "Emit multiple subagent calls in one turn to run them in parallel; blocking calls return all reports together.",
-      "Use background=true only for long independent work; keep working without polling. The report arrives as a message when the child finishes. Background work needs a live session; use blocking calls in print/JSON runs. Do not duplicate delegated work.",
-      "Default tools are built-in read/grep/find/ls; request write or custom tools explicitly. Concurrent writers need separate worktrees: a tool allowlist is not a sandbox.",
-      'Continue a stopped child saved with persist=true via subagent_control {"action":"send","id":"sa-N","message":"..."}; running children receive a steering instruction. Use stop to cancel and status to inspect.',
+      "Delegate independent work with a concrete scope, evidence, constraints, and expected checks. Verify results yourself. Keep tightly coupled work local.",
+      "For parallel work, emit up to four blocking calls in one turn. Give concurrent writers separate worktrees. Defaults are read-only; request write or custom tools explicitly.",
+      "Use background=true only when you have other work and a live session. Do not poll or duplicate the work. Use blocking calls in print/JSON mode.",
+      "Use persist=true if you may need a follow-up. subagent_control send steers running work or resumes a saved child. Check status and reconcile side effects before retrying interrupted work.",
     ],
-    async execute(_toolCallId, rawParams, signal, _onUpdate, ctx) {
-      const params = rawParams as SubagentParams;
-      if (!Check(SubagentParamsSchema, params)) invalid(SubagentParamsSchema, params);
-      validateSubagent(params);
-      if (isChildProcess()) throw new Error("Children are leaves; nested subagent calls are not supported.");
-
-      const activeTools = pi.getActiveTools();
-      const callableTools = ctx.tools.map((tool) => tool.name);
-      const tools = selectTools(params.tools, activeTools, callableTools);
-      const cwd = resolveCwd(ctx.cwd || process.cwd(), params.cwd);
-      const parentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-      const model = params.model?.trim() ?? parentModel;
-      if (params.thinking !== undefined && model) {
-        const separator = model.indexOf("/");
-        const known = model === parentModel ? ctx.model : ctx.modelRegistry.find(model.slice(0, separator), model.slice(separator + 1));
-        if (known) {
-          const levels = getSupportedThinkingLevels(known);
-          if (!levels.includes(params.thinking)) {
-            throw new Error(`Child model ${model} does not support thinking ${params.thinking}; supported: ${levels.join(", ")}.`);
-          }
-        }
-      }
-      const thinking = (params.thinking ?? (model === parentModel ? ctx.thinkingLevel : undefined)) as ThinkingLevel | undefined;
-      const started = manager.start({
-        prompt: params.prompt,
-        label: params.label?.trim(),
-        background: params.background === true,
-        cwd,
-        tools,
-        model,
-        thinking,
-        persist: params.persist,
-        trustProject: params.trustProject,
-        fullConfig: params.fullConfig,
-      }, signal);
-      if (params.background === true) {
-        const text = `Started child ${started.handle}${params.label ? ` (${params.label.trim()})` : ""} in the background. Its report will be delivered here when it finishes; use subagent_control to inspect, steer, or stop it.`;
-        return toolResult([started.snapshot], text, false);
+    async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      checkParams(SubagentParamsSchema, params);
+      const options = resolveLaunch(params, pi.getActiveTools(), ctx);
+      const started = manager.start(options, signal, onUpdate
+        ? (child) => onUpdate(toolResult([child], summaryLine(child)))
+        : undefined);
+      if (options.background) {
+        const label = options.label ? ` (${options.label})` : "";
+        return toolResult([started.snapshot], `Started child ${started.handle}${label} in the background. Its report will be delivered here when it finishes.`);
       }
       const result = await manager.join(started.handle, signal);
-      return toolResult([result], reportText(result), failed(result));
+      return toolResult([result], reportText(result));
     },
     renderCall: renderChildCall,
     renderResult: renderChildResult,
@@ -142,11 +109,9 @@ export default function (pi: ExtensionAPI) {
     parameters: ControlParamsSchema,
     constrainedSampling: { type: "json_schema", strict: "prefer" },
     promptSnippet: "Inspect, steer/continue, or stop subagent children.",
-    async execute(_toolCallId, rawParams, signal) {
-      const params = rawParams as ControlParams;
-      if (!Check(ControlParamsSchema, params)) invalid(ControlParamsSchema, params);
+    async execute(_toolCallId, params, signal) {
+      checkParams(ControlParamsSchema, params);
       validateControl(params);
-      if (isChildProcess()) throw new Error("Children are leaves; nested subagent calls are not supported.");
       if (params.action === "status") {
         const results = manager.status(params.id?.trim());
         const text = params.id === undefined
@@ -170,33 +135,37 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("subagents", {
-    description: "List retained children, clear finished entries, or stop a child",
+    description: "List children, inspect a report by handle, clear finished entries, or stop a child",
     async handler(args, ctx) {
-      const [action = "", id] = args.trim().split(/\s+/);
+      const [action = "", id, extra] = args.trim().split(/\s+/);
+      const notify = (text: string) => ctx.ui.notify(stripTerminalControls(text), "info");
       if (action === "clear" && !id) {
         const removed = manager.pruneFinished();
         ctx.ui.notify(`Cleared ${removed} finished child${removed === 1 ? "" : "es"}.`, "info");
         return;
       }
-      if (action === "stop" && id) {
+      const inspect = /^sa-\d+$/.test(action) && !id;
+      if (inspect || (action === "stop" && id && !extra)) {
         try {
-          const result = await manager.stop(id);
-          ctx.ui.notify(`${summaryLine(result)}\n${boundedError(result.error) ?? ""}`.trim(), "info");
+          if (id) {
+            const result = await manager.stop(id);
+            notify(`${summaryLine(result)}\n${boundedError(result.error) ?? ""}`.trim());
+          } else {
+            notify(reportText(manager.status(action)[0]!));
+          }
         } catch (error) {
-          ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+          ctx.ui.notify(stripTerminalControls(error instanceof Error ? error.message : String(error)), "error");
         }
         return;
       }
       if (action !== "") {
-        ctx.ui.notify("Usage: /subagents [clear | stop <id>]", "info");
+        notify("Usage: /subagents [<id> | clear | stop <id>]");
         return;
       }
       const results = manager.status();
       const running = results.filter((result) => result.status === "running").length;
-      const header = results.length === 0
-        ? "No retained child agents."
-        : `${results.length} retained${running ? ` · ${running} running` : ""}`;
-      ctx.ui.notify(`${header}\n${statusText(results)}`.trim(), "info");
+      const header = results.length ? `${results.length} retained · ${running} running\n` : "";
+      notify(header + statusText(results));
     },
   });
 }

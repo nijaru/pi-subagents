@@ -32,6 +32,8 @@ export interface ChildTask {
   readonly fullConfig?: boolean;
 }
 
+export type LaunchOptions = Omit<ChildTask, "id" | "resume"> & { readonly background: boolean };
+
 /** One bounded view of a child, for tool results, notifications, and status. */
 export interface ChildResult {
   id: string;
@@ -54,10 +56,6 @@ export interface ChildResult {
 
 export interface SubagentDetails {
   results: ChildResult[];
-}
-
-export function isRunning(result: ChildResult): boolean {
-  return result.status === "running";
 }
 
 export function failed(result: ChildResult): boolean {
@@ -93,7 +91,7 @@ export function addUsage(target: UsageSummary, usage: ChildUsage): void {
   if (usage.imageOutput !== undefined) target.imageOutput = (target.imageOutput || 0) + usage.imageOutput;
 }
 
-export function isFiniteNumber(value: unknown): value is number {
+function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 

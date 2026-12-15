@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { SubagentManager } from "../extensions/pi-subagents/manager.ts";
-import { createChild } from "../extensions/pi-subagents/child.ts";
+import { ChildRun } from "../extensions/pi-subagents/child.ts";
 import type { ChildResult } from "../extensions/pi-subagents/types.ts";
 
 const fakeCli = path.resolve(import.meta.dir, "fixtures/fake-child.mjs");
@@ -118,6 +118,21 @@ test("send steers a running child", async () => {
     const result = await manager.join(started.handle);
     expect(result.status).toBe("completed");
     expect(result.output).toContain("STEERED:change plan");
+  });
+});
+
+test("steering can detach during startup and remaining callers wake on stop", async () => {
+  await withManager(async ({ start, manager }) => {
+    const child = start("SCENARIO_PREFLIGHT");
+    const controller = new AbortController();
+    const cancelled = manager.send(child.handle, "first", controller.signal);
+    const waiting = manager.send(child.handle, "second");
+    controller.abort();
+    await expect(cancelled).rejects.toThrow();
+    expect(manager.status(child.handle)[0]?.status).toBe("running");
+    const stopped = manager.stop(child.handle);
+    await expect(waiting).rejects.toThrow("no longer running");
+    expect((await stopped).status).toBe("cancelled");
   });
 });
 
@@ -237,6 +252,7 @@ test("stop interrupts startup and prompt preflight without waiting for acknowled
   await withManager(async ({ dir, manager, start }) => {
     process.env.FAKE_CHILD_STARTUP = "hang";
     const startup = start("SCENARIO_OK");
+    await Promise.resolve(); // let the child spawn with the hanging startup fixture
     delete process.env.FAKE_CHILD_STARTUP;
     expect((await manager.stop(startup.handle)).status).toBe("cancelled");
     const submitting = start("SCENARIO_PREFLIGHT");
@@ -283,10 +299,9 @@ test("a startup RPC timeout fails cleanly instead of holding a child forever", a
   process.env.PI_SUBAGENT_SESSION_DIR = path.join(dir, "sessions");
   process.env.FAKE_CHILD_STARTUP = "hang";
   try {
-    const run = createChild({
+    const run = new ChildRun({
       id: "startup-hang", prompt: "never starts", cwd: dir, tools: [], model: "fixture/model",
     }, "sa-timeout", { startupTimeoutMs: 50 });
-    run.start();
     const result = await run.done;
     expect(result.status).toBe("failed");
     expect(result.error).toContain("Timed out waiting for child RPC get_state");

@@ -14,6 +14,7 @@ function extensionHarness() {
   delete process.env.PI_SUBAGENT_DEPTH;
   delete process.env.FAKE_CHILD_STARTUP;
   const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
   const handlers = new Map<string, (...args: any[]) => any>();
   const sent: { message: any; options: any }[] = [];
   const usages: any[] = [];
@@ -21,7 +22,7 @@ function extensionHarness() {
     registerMessageRenderer() {},
     on(event: string, callback: (...args: any[]) => any) { handlers.set(event, callback); },
     registerTool(definition: any) { tools.set(definition.name, definition); },
-    registerCommand() {},
+    registerCommand(name: string, command: any) { commands.set(name, command); },
     getActiveTools() { return ["read", "grep", "find", "ls"]; },
     appendUsage(record: any) { usages.push(record); },
     sendMessage(message: any, options: any) { sent.push({ message, options }); },
@@ -40,8 +41,60 @@ function extensionHarness() {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  return { dir, tools, handlers, sent, usages, ctx, close };
+  return { dir, tools, commands, handlers, sent, usages, ctx, close };
 }
+
+test("blocking progress contains only running snapshots and cannot mutate the result", async () => {
+  const h = extensionHarness();
+  try {
+    const updates: any[] = [];
+    const result = await h.tools.get("subagent").execute("progress", { prompt: "SCENARIO_TOOLS" }, undefined, (update: any) => {
+      updates.push(update);
+      const child = update.details.results[0];
+      if (child.usage) child.usage.input = -1;
+      child.tools.length = 0;
+    }, h.ctx);
+    expect(updates.some((update) => update.content[0].text.includes("tool (read)"))).toBe(true);
+    expect(updates.some((update) => update.content[0].text.includes(" tok"))).toBe(true);
+    expect(updates.every((update) => update.details.results[0].status === "running")).toBe(true);
+    expect(JSON.stringify(updates)).not.toMatch(/SCENARIO_TOOLS|TOOL_NARRATION|SECRET_RESULT|FINAL_ANSWER/);
+    expect(result.details.results[0].usage.input).toBe(11);
+    expect(result.details.results[0].tools).toContain("read");
+    expect(result.details.results[0].output).toBe("FINAL_ANSWER");
+  } finally {
+    await h.close();
+  }
+});
+
+test("cancelling from initial progress prevents spawn and releases admission", async () => {
+  const h = extensionHarness();
+  try {
+    const controller = new AbortController();
+    const result = await h.tools.get("subagent").execute("cancel", { prompt: "SCENARIO_STALL" }, controller.signal,
+      () => controller.abort(), h.ctx);
+    expect(result.details.results[0].status).toBe("cancelled");
+    expect(fs.readdirSync(h.dir).filter((name) => name.startsWith(".fake-child-"))).toEqual([]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("/subagents <id> inspects a retained report without another turn", async () => {
+  const h = extensionHarness();
+  try {
+    const result = await h.tools.get("subagent").execute("inspect", { prompt: "SCENARIO_OK \u001b[31mITEM\u001b[0m" }, undefined, undefined, h.ctx);
+    const id = result.details.results[0].id;
+    const messages: string[] = [];
+    const ui = { notify: (message: string) => messages.push(message) };
+    await h.commands.get("subagents").handler(id, { ui });
+    expect(messages[0]).toContain("SCENARIO_OK ITEM");
+    expect(messages[0]).not.toContain("\u001b");
+    expect(h.sent).toEqual([]);
+    expect(h.usages).toHaveLength(1);
+  } finally {
+    await h.close();
+  }
+});
 
 test("subagent rejects an already-aborted call before spawning", async () => {
   const h = extensionHarness();

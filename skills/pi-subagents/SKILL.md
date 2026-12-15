@@ -10,7 +10,7 @@ Requires Pi 1.3.0+ from a Node/npm installation with the `pi` CLI and Node 22.19
 ## Normal workflow
 
 1. Give each child a concrete, self-contained task with evidence, scope, constraints, expected output, and checks. Fresh children do not receive parent conversation history; their own Pi configuration, skills, and applicable AGENTS.md files still load.
-2. Call **subagent** for blocking delegation. It returns the child's report when the child finishes. To run independent work in parallel, emit several `subagent` calls in the same assistant message; they execute in parallel and return reports together.
+2. Call **subagent** for blocking delegation. It returns the child's report when the child finishes. When the next step needs several independent answers, emit up to four blocking calls in one message. Pi runs them in parallel and returns their reports together. Progress updates show activity, current tool, elapsed time, and available token totals, not partial answers.
 3. Add `background: true` only when you want to keep working while a child runs. It returns a handle immediately (`sa-<n>`) and the report is delivered into this conversation as a message when the child finishes. Do not poll or wait for it.
 4. Inspect reports and changes, integrate, and verify in the parent. Do not duplicate delegated work.
 
@@ -26,7 +26,7 @@ Optional `label` names the task in reports and the UI (at most 80 characters, on
 
 ## Control
 
-Use **subagent_control**:
+Use **subagent_control** for model calls. A user can inspect a retained result directly with `/subagents sa-1` (substitute the actual handle) without triggering a turn.
 
 - `{"action":"status"}` lists retained children; `{"action":"status","id":"sa-1"}` inspects one.
 - `{"action":"send","id":"sa-1","message":"..."}`:

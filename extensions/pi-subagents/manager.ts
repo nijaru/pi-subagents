@@ -1,15 +1,14 @@
 /** Session registry: admission, handles, joins, control and one-shot background delivery. */
 import { randomInt, randomUUID } from "node:crypto";
-import { createChild, type ChildRun } from "./child.ts";
+import { ChildRun } from "./child.ts";
 import { MAX_CONCURRENCY, MAX_RETAINED } from "./limits.ts";
-import type { ChildResult, ChildTask } from "./types.ts";
+import type { ChildResult, ChildTask, LaunchOptions } from "./types.ts";
 
 export interface ManagerHooks {
   onBackgroundResults?(results: ChildResult[]): void;
   onUsage?(result: ChildResult): void;
 }
 
-type StartOptions = Omit<ChildTask, "id" | "resume"> & { background: boolean };
 type ChildRecord = { task: ChildTask } & (
   | { state: "running"; run: ChildRun; notify: boolean }
   | { state: "finished"; result: ChildResult }
@@ -38,14 +37,14 @@ export class SubagentManager {
     }
   }
 
-  start({ background, ...options }: StartOptions, signal?: AbortSignal) {
+  start({ background, ...options }: LaunchOptions, signal?: AbortSignal, onProgress?: (result: ChildResult) => void) {
     this.admit(signal);
     const handle = `sa-${this.nextHandle++}`;
-    const task = { ...options, id: randomUUID(), tools: Object.freeze([...options.tools]) };
-    return this.launch(handle, task, background);
+    const task = Object.freeze({ ...options, id: randomUUID(), tools: Object.freeze([...options.tools]) });
+    return this.launch(handle, task, background, background ? undefined : onProgress);
   }
 
-  private launch(handle: string, task: ChildTask, notify: boolean) {
+  private launch(handle: string, task: ChildTask, notify: boolean, onProgress?: (result: ChildResult) => void) {
     // Only send on a finished handle can reopen its private session file.
     this.records.delete(handle);
     if (this.records.size >= MAX_RETAINED) {
@@ -53,7 +52,7 @@ export class SubagentManager {
         if (record.state === "finished") { this.records.delete(id); break; }
       }
     }
-    const run = createChild(task, handle);
+    const run = new ChildRun(task, handle, { onProgress });
     const running: ChildRecord = { task, state: "running", run, notify };
     this.records.set(handle, running);
     void run.done.then((result) => {
@@ -62,7 +61,6 @@ export class SubagentManager {
       if (running.notify) this.queue(result);
       try { this.hooks.onUsage?.(result); } catch { /* Usage is best effort. */ }
     });
-    run.start();
     return { handle, snapshot: run.snapshot(), done: run.done };
   }
 
@@ -132,7 +130,7 @@ export class SubagentManager {
     this.admit(signal);
     const resume = record.result.sessionFile;
     if (!resume) throw new Error(`Child ${handle} has no saved session; start it with persist: true to continue it.`);
-    const task = { ...record.task, id: randomUUID(), prompt: message, resume };
+    const task = Object.freeze({ ...record.task, id: randomUUID(), prompt: message, resume });
     // A queued report belongs to the previous run. Return it with send, not as a stale wake.
     const previous = this.pending.delete(record.result) ? snapshot(record) : undefined;
     const started = this.launch(record.result.id, task, true);

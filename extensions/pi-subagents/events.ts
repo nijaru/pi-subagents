@@ -35,7 +35,10 @@ export class ChildEvents {
   private closed = false;
 
   get activity(): ChildActivity | undefined { return this._activity; }
-  get currentTool(): string | undefined { return [...this.tools.keys()].at(-1); }
+  get currentTool(): string | undefined { return this.tools.size ? [...this.tools.keys()].at(-1) : undefined; }
+  get usageSnapshot(): UsageSummary | undefined {
+    return this.usage.turns ? structuredClone(this.usage) : undefined;
+  }
   get messageModel(): string | undefined { return this.provider && this.model ? `${this.provider}/${this.model}` : undefined; }
 
   private note(kind?: ChildActivity): void {
@@ -95,6 +98,8 @@ export class ChildEvents {
   /** Returns whether visible state changed. Malformed token payloads throw. */
   accept(event: ChildEvent): boolean {
     if (this.closed) return false;
+    const { activity, currentTool } = this;
+    const turns = this.usage.turns;
     switch (event.type) {
       case "turn_start": this.note("model"); break;
       case "message_start":
@@ -193,7 +198,8 @@ export class ChildEvents {
       }
       default: return false;
     }
-    return true;
+    // Pi needs state transitions, not a progress message for every token.
+    return activity !== this.activity || currentTool !== this.currentTool || turns !== this.usage.turns;
   }
 
   private visible(): string {

@@ -63,6 +63,15 @@ test("stream reduces to final answer, excludes tool narration, and aggregates us
   expect(outcome.usage?.turns).toBe(1);
 });
 
+test("stream progress tracks activity changes, not each text delta", () => {
+  const events = new ChildEvents();
+  const delta = { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x" } } as const;
+  expect(events.accept(delta as any)).toBe(true);
+  expect(events.accept(delta as any)).toBe(false);
+  expect(events.accept({ type: "tool_execution_start", toolName: "read" } as any)).toBe(true);
+  expect(events.accept({ type: "tool_execution_update", toolName: "read" } as any)).toBe(false);
+});
+
 test("streaming buffers stay bounded for noisy children and capture message model", () => {
   const events = new ChildEvents();
   events.accept({ type: "message_start", message: { role: "assistant", content: [] } } as any);
@@ -127,7 +136,7 @@ test("render strips terminal controls and summarizes details", () => {
   expect(stripTerminalControls("\u001b[31mred\u001b[0m\u202E")).toBe("red");
   const result = baseResult({ label: "review" });
   const component = renderChildResult({ content: [{ type: "text", text: "ANSWER" }], details: { results: [result] }, isError: false } as any, { expanded: false });
-  expect(component.render(120).join("\n")).toContain("sa-1 [completed]");
+  expect(component.render(120).join("\n")).toContain('sa-1 "review" [completed] · 1s');
   const notice = renderChildNotice({ content: "Subagent report:\nANSWER", details: { results: [result] } } as any, { expanded: false, outputPad: 0 } as any, {} as any);
-  expect(notice?.render(120).join("\n")).toContain("sa-1 [completed]");
+  expect(notice?.render(120).join("\n")).toContain('sa-1 "review" [completed] · 1s');
 });

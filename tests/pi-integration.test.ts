@@ -94,6 +94,10 @@ export default (pi: any) => {
     expect(out).toContain("PARENT_OK");
     expect(out).toContain("CHILD_OK");
     const events = out.trim().split("\n").map((line) => JSON.parse(line));
+    const progress = events.filter((event) => event.type === "tool_execution_update" && event.toolName === "subagent")
+      .map((event) => event.partialResult);
+    expect(progress.some((update) => update.details.results[0].currentTool === "read")).toBe(true);
+    expect(JSON.stringify(progress)).not.toMatch(/CHILD_SENTINEL|FILE_SENTINEL|CHILD_OK/);
     const delegated = events.find((event) => event.type === "message_end" && event.message.role === "toolResult" && event.message.toolName === "subagent");
     expect(delegated.message.isError).toBe(false);
     expect(delegated.message.details.results[0]).toMatchObject({ label: "fixture review", status: "completed", model: "fixture/model" });

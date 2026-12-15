@@ -1,9 +1,11 @@
 /** Tool schemas, argument validation, tool selection, and cwd resolution. */
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type, type Static } from "typebox";
 import { MAX_LABEL_CHARS, MAX_PROMPT_BYTES, MAX_TOOLS } from "./limits.ts";
-import { THINKING_LEVELS } from "./types.ts";
+import { THINKING_LEVELS, type LaunchOptions } from "./types.ts";
 
 export const BUILTIN_READ_TOOLS = ["read", "grep", "find", "ls"] as const;
 const READ_ONLY = new Set<string>(BUILTIN_READ_TOOLS);
@@ -51,6 +53,27 @@ export function selectTools(requested: string[] | undefined, active: string[], c
   const unavailable = tools.filter((name) => !eligible.has(name));
   if (unavailable.length) throw new Error(`Child tools must be active or callable in the parent: ${unavailable.join(", ")}.`);
   return [...tools];
+}
+
+/** Resolve parent defaults once; resume never re-reads the parent's current settings. */
+export function resolveLaunch(params: SubagentParams, active: string[], ctx: ExtensionToolContext): LaunchOptions {
+  validateSubagent(params);
+  const tools = selectTools(params.tools, active, ctx.tools.map((tool) => tool.name));
+  const cwd = resolveCwd(ctx.cwd || process.cwd(), params.cwd);
+  const parent = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
+  const model = params.model?.trim() ?? parent;
+  const thinking = params.thinking ?? (model === parent ? ctx.thinkingLevel : undefined);
+  if (params.thinking !== undefined && model) {
+    const slash = model.indexOf("/");
+    const known = model === parent ? ctx.model : ctx.modelRegistry.find(model.slice(0, slash), model.slice(slash + 1));
+    if (known) {
+      const levels = getSupportedThinkingLevels(known);
+      if (!levels.includes(params.thinking)) {
+        throw new Error(`Child model ${model} does not support thinking ${params.thinking}; supported: ${levels.join(", ")}.`);
+      }
+    }
+  }
+  return { ...params, label: params.label?.trim(), background: params.background === true, tools, cwd, model, thinking };
 }
 
 function stringLimit(value: string | undefined, name: string, maximum: number): void {

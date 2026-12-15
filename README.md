@@ -31,7 +31,7 @@ Starts a fresh child.
 | `trustProject` | Pass one-shot `--approve` so project-local child resources load. Parent trust is not inherited. |
 | `fullConfig` | Load normal Pi extensions and MCP for a read-only or reasoning-only child. |
 
-Tool calls from one assistant message run in parallel. Emitting several `subagent` calls in one turn is the fork-join pattern: all block, and all reports return together.
+To split independent work, make up to four blocking `subagent` calls in one assistant message. Pi runs them in parallel and returns the reports together. If the next step needs their answers, prefer this over background calls.
 
 ```json
 {"prompt":"Review the parser changes. Report concrete regressions with file/line and evidence. Do not edit files.","tools":["read"],"label":"parser review"}
@@ -55,7 +55,7 @@ Handles are short session-scoped identifiers (`sa-<n>`). Labels are display name
 
 ## Completion delivery
 
-- A blocking `subagent` call returns the final report as its tool result.
+- A blocking `subagent` call shows progress through Pi’s tool updates and returns the final report. The row updates when activity changes or a model turn finishes. It shows elapsed time, the current tool, and token totals when available, without streaming the child’s conversation or tool arguments.
 - A background child delivers its report directly into the parent conversation as a `subagent-result` custom message. While the parent is busy the report is queued as a follow-up; when the parent is idle it starts a new turn. Reports that finish together are batched.
 - There is no wait/poll step for background children, and no unread-report inbox. Inspect retained children with `subagent_control` `status` if a report was lost or missed after compaction.
 - Print/JSON parent sessions do not stay alive waiting for background children. Orderly parent quit, reload, or session replacement cancels active children.
@@ -117,7 +117,8 @@ A hard parent crash normally closes the child's stdin and lets Pi shut down, but
 
 ## Commands
 
-- `/subagents` lists retained children and running count.
+- `/subagents` lists retained children and shows what’s running.
+- `/subagents sa-1` shows the current status or retained report for that handle without starting a model turn. Use the handle Pi returned.
 - `/subagents clear` drops finished retained entries (not saved session files).
 - `/subagents stop <sa-N>` cancels a child and shows its final summary.
 
