@@ -2,6 +2,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { randomUUID } from "node:crypto";
 import { MAX_ERROR_BYTES, MAX_INLINE_OUTPUT_BYTES, MAX_STDERR_BYTES } from "./limits.ts";
 import { failed, type ChildResult } from "./types.ts";
 
@@ -61,11 +62,12 @@ export function boundedError(value: string | undefined, maxBytes = MAX_ERROR_BYT
 export function finalizeOutput(text: string, id: string): { output: string; outputFile?: string } {
   const totalBytes = Buffer.byteLength(text, "utf8");
   if (totalBytes <= MAX_INLINE_OUTPUT_BYTES) return { output: text };
-  const dir = path.join(os.tmpdir(), "pi-subagents");
-  const file = path.join(dir, `${id}-${Date.now()}.md`);
+  const scope = typeof process.getuid === "function" ? String(process.getuid()) : "user";
+  const dir = path.join(os.tmpdir(), `pi-subagents-${scope}`);
+  const file = path.join(dir, `${id}-${Date.now()}-${randomUUID().slice(0, 8)}.md`);
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, text, { mode: 0o600 });
+    fs.writeFileSync(file, text, { mode: 0o600, flag: "wx" });
   } catch {
     // Spilling is best effort; the bounded inline text still reports the truncation.
     const output = truncateHeadTail(text, MAX_INLINE_OUTPUT_BYTES);

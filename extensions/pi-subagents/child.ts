@@ -1,7 +1,9 @@
 /** Sole owner of one child RPC process: launch, events, steering, cancellation, cleanup, and final result. */
 import { spawn, type ChildProcess } from "node:child_process";
+import * as fs from "node:fs";
 import { ChildEvents, type ChildEnd } from "./events.ts";
 import { boundedError, finalizeOutput } from "./format.ts";
+import { STARTUP_TIMEOUT_MS } from "./limits.ts";
 import { childEnvironment, getRpcInvocation, type RpcInvocation } from "./launch.ts";
 import { ChildRpc, type ChildEvent } from "./rpc.ts";
 import type { ChildResult, ChildTask } from "./types.ts";
@@ -20,8 +22,12 @@ interface ReadyWaiter {
 
 type Phase = "starting" | "submitting" | "running" | "stopping" | "finished";
 
-export function startChild(task: ChildTask, handle: string): ChildRun {
-  const run = new RpcChildRun(task, handle);
+export interface StartChildOptions {
+  startupTimeoutMs?: number;
+}
+
+export function startChild(task: ChildTask, handle: string, options: StartChildOptions = {}): ChildRun {
+  const run = new RpcChildRun(task, handle, options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
   run.start();
   return run;
 }
@@ -38,11 +44,17 @@ class RpcChildRun implements ChildRun {
   private rpc?: ChildRpc;
   private invocation?: RpcInvocation;
   private finalResult?: ChildResult;
+  private effectiveModel?: string;
+  private effectiveThinking?: ChildTask["thinking"];
   private started = false;
 
   readonly done = this.completion.promise;
 
-  constructor(private readonly task: ChildTask, private readonly handle: string) {}
+  constructor(
+    private readonly task: ChildTask,
+    private readonly handle: string,
+    private readonly startupTimeoutMs: number,
+  ) {}
 
   start(): void {
     if (this.started) throw new Error("Child execution has already started.");
@@ -59,8 +71,8 @@ class RpcChildRun implements ChildRun {
       ...(this.task.label ? { label: this.task.label } : {}),
       status: "running",
       startedAt: this.startedAt,
-      ...(this.task.model ? { model: this.task.model } : {}),
-      ...(this.task.thinking ? { thinking: this.task.thinking } : {}),
+      ...((this.effectiveModel ?? this.task.model) ? { model: this.effectiveModel ?? this.task.model } : {}),
+      ...((this.effectiveThinking ?? this.task.thinking) ? { thinking: this.effectiveThinking ?? this.task.thinking } : {}),
       tools: [...this.task.tools],
       cwd: this.task.cwd,
       ...(activity ? { activity } : {}),
@@ -160,6 +172,17 @@ class RpcChildRun implements ChildRun {
       // Buffered terminal events outrank an unexpected-exit diagnosis.
       void drain(rpc).then(() => this.fail(new Error(`Child RPC exited before completion (code=${code ?? "null"} signal=${signal ?? "null"}).`)));
     });
+    const stateResponse = await rpc.request({ type: "get_state" }, undefined, this.startupTimeoutMs);
+    if (this.phase !== "starting") return;
+    const state = stateResponse.data;
+    if (!state?.model) throw new Error("Child has no selected model.");
+    const model = `${state.model.provider}/${state.model.id}`;
+    if (this.task.model && model !== this.task.model) throw new Error(`Child model ${model} does not match requested ${this.task.model}.`);
+    if (this.task.thinking !== undefined && state.thinkingLevel !== this.task.thinking) {
+      throw new Error(`Child thinking ${state.thinkingLevel} does not match requested ${this.task.thinking}.`);
+    }
+    this.effectiveModel = model;
+    this.effectiveThinking = (state.thinkingLevel as ChildTask["thinking"]) ?? this.task.thinking;
     this.phase = "submitting";
     const response = await rpc.request({ type: "prompt", message: `Task:\n\n${this.task.prompt}` });
     if (this.phase !== "submitting") return;
@@ -181,6 +204,9 @@ class RpcChildRun implements ChildRun {
     await stopProcess(child);
     const outcome = this.events.finish(this.endInfo ?? { kind: "failure", message: "Child ended without a settlement." }, rpc?.diagnostics ?? "");
     const finalized = finalizeOutput(outcome.output, this.handle);
+    const model = this.events.messageModel ?? this.effectiveModel ?? this.task.model;
+    const thinking = this.effectiveThinking ?? this.task.thinking;
+    const sessionFile = this.invocation?.sessionFile;
     const result: ChildResult = {
       id: this.handle,
       ...(this.task.label ? { label: this.task.label } : {}),
@@ -188,9 +214,9 @@ class RpcChildRun implements ChildRun {
       output: finalized.output,
       ...(finalized.outputFile ? { outputFile: finalized.outputFile } : {}),
       ...(outcome.error ? { error: outcome.error } : {}),
-      ...(this.invocation?.sessionFile ? { sessionFile: this.invocation.sessionFile } : {}),
-      ...(this.task.model ? { model: this.task.model } : {}),
-      ...(this.task.thinking ? { thinking: this.task.thinking } : {}),
+      ...(sessionFile && fs.existsSync(sessionFile) ? { sessionFile } : {}),
+      ...(model ? { model } : {}),
+      ...(thinking ? { thinking } : {}),
       tools: [...this.task.tools],
       cwd: this.task.cwd,
       startedAt: this.startedAt,
@@ -238,20 +264,34 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 }
 
 async function stopProcess(child: ChildProcess | undefined): Promise<void> {
-  if (!child || hasExited(child)) return;
-  // EOF lets the child Pi RPC runtime abort and dispose its own hooks/children.
-  try { child.stdin?.end(); } catch { /* Already closed. */ }
-  await waitForExit(child, 2_000);
-  if (hasExited(child)) return;
-  if (process.platform === "win32") {
-    const tree = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
-    tree.once("error", () => {});
-    await waitForExit(child, 2_000);
-    return;
+  if (!child) return;
+  try {
+    if (!hasExited(child)) {
+      // EOF lets the child Pi RPC runtime abort and dispose its own hooks/children.
+      try { child.stdin?.end(); } catch { /* Already closed. */ }
+      await waitForExit(child, 2_000);
+    }
+    if (!hasExited(child)) {
+      if (process.platform === "win32") {
+        const tree = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+        tree.once("error", () => {});
+        await waitForExit(child, 2_000);
+      } else {
+        signalGroup(child, "SIGTERM");
+        await waitForExit(child, 2_000);
+        if (!hasExited(child)) {
+          signalGroup(child, "SIGKILL");
+          await waitForExit(child, 1_000);
+        }
+      }
+    }
+  } finally {
+    // Best-effort sweep of any untracked subshells left in the child's process group.
+    if (process.platform !== "win32" && child.pid) {
+      try { process.kill(-child.pid, "SIGTERM"); } catch { /* Group is already gone. */ }
+    }
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
   }
-  signalGroup(child, "SIGTERM");
-  await waitForExit(child, 2_000);
-  if (hasExited(child)) return;
-  signalGroup(child, "SIGKILL");
-  await waitForExit(child, 1_000);
 }

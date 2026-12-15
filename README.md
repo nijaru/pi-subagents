@@ -69,7 +69,7 @@ Explicit tools must be active or callable in the parent. Built-in read-only and 
 
 Give concurrent writers separate worktrees through `cwd`, including parent-versus-child writers. Processes share the selected workspace; the extension does not arbitrate write ownership.
 
-`model` is an exact `provider/model-id`; otherwise the parent's model is inherited. An explicit unsupported `thinking` level fails before prompting. A different model uses its own Pi defaults when `thinking` is omitted.
+`model` is an exact `provider/model-id`; otherwise the parent's model is inherited. A different model uses its own Pi defaults when `thinking` is omitted. Before prompting, the child must answer one `get_state` readiness check within an internal 30-second limit, and the verified model and thinking effort must match the request; an explicit unsupported effort fails before task work. After that handshake the task prompt awaits Pi's preflight (including possible compaction) without a separate control timeout.
 
 A fresh child starts a new conversation; the prompt must carry all context. Parent history, runtime-only tools, providers, and permission-hook state are not copied. Children inherit the parent process environment, including credentials and tool configuration; parent session-identity variables are replaced. This is ordinary subprocess inheritance, not credential filtering.
 
@@ -77,7 +77,7 @@ Project trust: RPC mode cannot show Pi's project-trust prompt, so project-local 
 
 ## Continue a stopped child
 
-Children are ephemeral by default. Set `persist: true` at launch to save the conversation; the report includes `sessionFile`. Saved conversations may contain prompts and tool results and are not complete token traces.
+Children are ephemeral by default. Set `persist: true` at launch to save the conversation; the report includes `sessionFile` only when the file exists. Saved conversations may contain prompts and tool results and are not complete token traces.
 
 Use `subagent_control` with `{"action":"send","id":"sa-1","message":"..."}` on a stopped persisted child. This reuses its original tools, model, effort, cwd, and saved session file, and runs it in the background (the report is delivered when it finishes). A child without a saved session cannot be resumed.
 
@@ -85,7 +85,7 @@ Only one run may own a session file at a time in the parent session; resuming wh
 
 ## Reporting and failures
 
-A report contains the child handle, optional label, status, duration, effective requested model, final answer text, error text for failures, `sessionFile` when persisted, and `outputFile` when output was spilled.
+A report contains the child handle, optional label, status, duration, verified effective model/effort, final answer text, error text for failures, `sessionFile` when persisted and present, and `outputFile` when output was spilled.
 
 | Status | Meaning |
 | --- | --- |
@@ -96,7 +96,7 @@ A report contains the child handle, optional label, status, duration, effective 
 
 Success reports contain the final assistant answer, not tool-use narration or intermediate answers. Failure/cancellation reports retain the latest visible text as partial output. Provider errors and diagnostics are bounded; stderr keeps its head and tail.
 
-Output larger than 40 KiB is written to `os.tmpdir()/pi-subagents/<handle>-<timestamp>.md` (mode `0600`) and the inline answer is a bounded preview naming that file. This extension never retries, relaunches, extends budgets, or replays work automatically. Before continuing interrupted mutations, reconcile workspace/external state; a partial report is not rollback.
+Output larger than 40 KiB is written under `os.tmpdir()/pi-subagents-<uid>/<handle>-<timestamp>-<random>.md` (directory `0700`, file `0600`, exclusive create) and the inline answer is a bounded preview naming that file. This extension never retries, relaunches, extends budgets, or replays work automatically. Before continuing interrupted mutations, reconcile workspace/external state; a partial report is not rollback.
 
 ## Limits and cleanup
 
@@ -108,7 +108,7 @@ Output larger than 40 KiB is written to `os.tmpdir()/pi-subagents/<handle>-<time
 | Inline output | 40 KiB (larger spills to a file) |
 | Error/stderr | 8 KiB |
 
-Child processes run in detached process groups on POSIX. Normal completion, cancellation, stop, or parent shutdown closes RPC stdin so Pi's own RPC runtime aborts and disposes the child; if it does not exit promptly the parent sends `SIGTERM`, then `SIGKILL` to the group. Windows uses `taskkill /t /f` best effort. There is no watchdog process, persistent lock file, or execution timeout parameter.
+Child processes run in detached process groups on POSIX. Normal completion, cancellation, stop, or parent shutdown closes RPC stdin so Pi's own RPC runtime aborts and disposes the child; if it does not exit promptly the parent sends `SIGTERM`, then `SIGKILL` to the group, sweeps the group best-effort after leader exit, and destroys the streams. Windows uses `taskkill /t /f` best effort. There is no watchdog process, persistent lock file, or execution timeout parameter. Background reports are disarmed on `session_tree`, `session_shutdown`, and `subagent_control stop` so a stopped or abandoned branch is not woken twice.
 
 A hard parent crash normally closes the child's stdin and lets Pi shut down, but a child that is completely unresponsive or has spawned external processes can outlive it. The child is a full Pi process with inherited configuration; a child with shell access can produce effects outside the managed process group. Tool allowlists are not sandboxes.
 
@@ -136,6 +136,7 @@ Pi loads the TypeScript extension directly; there is no build step. Tests cover 
 - De-slopped design: two tools (`subagent`, `subagent_control`) replace the six-command `subagent` job-queue API.
 - Removed exposed budgets (`startupTimeoutMs`, `executionTimeoutMs`, `joinTimeoutMs`, `wait` `timeoutMs`) and their environment variables.
 - Removed `wait`, `wake`, `steer` command, `resume` launch parameter, unread-report inbox, notices-without-reports, session lock files, death watchdog, tool readiness probe, and rich activity/interruption/deadline/cleanup metadata.
+- Kept one internal startup readiness handshake (`get_state`, 30s) that verifies and reports the effective model/effort; stopped or unpersisted children no longer advertise a missing session file; streaming buffers are bounded at 2 MiB / 1024 blocks; large-output spill files use a user-scoped exclusive temp path; stopped background children and abandoned session-tree branches disarm duplicate delivery.
 - Blocking `subagent` calls run until the child finishes; parallel tool calls in one turn provide fork-join. Background children deliver their report directly as a conversation message.
 - Reports are flat: `id`, `label?`, `status`, `output?`, `error?`, `outputFile?`, `sessionFile?`, `model?`, `thinking?`, `tools?`, `cwd?`, `startedAt`, `finishedAt?`, `activity?`, `currentTool?`, `usage?`. Large output spills to a file.
 - Existing saved-session negotiation moved to `subagent_control` `send` on a stopped persisted handle.
@@ -148,4 +149,4 @@ Pi loads the TypeScript extension directly; there is no build step. Tests cover 
 - `steer` → `subagent_control` `send` on a running handle. `resume` by handle → set `persist: true` at launch, then `subagent_control` `send` on the stopped handle. `resume` by session path is removed.
 - Parameter schema remains structural for strict-tool providers; runtime validation in `extensions/pi-subagents/params.ts` owns limits and action-specific rules. Consumers must call `validateSubagent()` / `validateControl()` in addition to schema checks.
 - Report consumers must read `status`, `output`, `error`, `outputFile`, and `sessionFile` instead of `state.outcome`, `cleanup`, `deadline`, `interruption`, `omittedFields`, `outputTruncation`, or newest-first multi-answer text. `details.results` is still the bounded structured view.
-- Tool allowlist guard replaced the tool readiness probe. Children no longer verify model/thinking via RPC `get_state`; the requested model is passed on the CLI and reported as `model`.
+- Tool allowlist guard replaced the multi-command tool readiness probe. The single `get_state` readiness handshake verifies the effective model/thinking before prompting, and reports use the actual assistant message provider/model when available.

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { ChildEvents } from "../extensions/pi-subagents/events.ts";
 import { finalizeOutput, reportText, summaryLine, truncateHeadTail, utf8Prefix, withCredentialHint } from "../extensions/pi-subagents/format.ts";
 import { renderChildNotice, renderChildResult, stripTerminalControls } from "../extensions/pi-subagents/render.ts";
-import { MAX_INLINE_OUTPUT_BYTES } from "../extensions/pi-subagents/limits.ts";
+import { MAX_INLINE_OUTPUT_BYTES, MAX_STREAM_BYTES } from "../extensions/pi-subagents/limits.ts";
 import type { ChildResult } from "../extensions/pi-subagents/types.ts";
 
 const baseResult = (patch: Partial<ChildResult> = {}): ChildResult => ({
@@ -61,6 +61,21 @@ test("stream reduces to final answer, excludes tool narration, and aggregates us
   expect(outcome.output).toBe("hello world");
   expect(outcome.usage?.input).toBe(4);
   expect(outcome.usage?.turns).toBe(1);
+});
+
+test("streaming buffers stay bounded for noisy children and capture message model", () => {
+  const events = new ChildEvents();
+  events.accept({ type: "message_start", message: { role: "assistant", content: [] } } as any);
+  for (let i = 0; i < 80; i++) {
+    events.accept({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x".repeat(100_000) } } as any);
+  }
+  const outcome = events.finish({ kind: "cancelled" }, "");
+  expect(Buffer.byteLength(outcome.output, "utf8")).toBeLessThanOrEqual(MAX_STREAM_BYTES + 64);
+  expect(outcome.output).toContain("[stream truncated]");
+
+  const modeled = new ChildEvents();
+  modeled.accept({ type: "message_end", message: { role: "assistant", content: "ok", stopReason: "stop", provider: "fixture", model: "other" } } as any);
+  expect(modeled.messageModel).toBe("fixture/other");
 });
 
 test("outcome preserves partial streaming text and truthful failure states", () => {

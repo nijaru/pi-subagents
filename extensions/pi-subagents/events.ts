@@ -1,6 +1,7 @@
 /** Bounded reduction of child RPC events: final answer, status, usage, and content-free activity. */
 import type { StopReason, Usage } from "@earendil-works/pi-ai";
-import { boundedError, withCredentialHint } from "./format.ts";
+import { boundedError, utf8Prefix, withCredentialHint } from "./format.ts";
+import { MAX_STREAM_BLOCKS, MAX_STREAM_BYTES } from "./limits.ts";
 import type { ChildEvent } from "./rpc.ts";
 import { addUsage, emptyUsage, isUsage, textFromMessage, type ChildActivity, type ChildStatus, type UsageSummary } from "./types.ts";
 
@@ -18,7 +19,11 @@ export interface ChildOutcome {
 
 export class ChildEvents {
   private blocks = new Map<number, string>();
+  private streamBytes = 0;
+  private streamTruncated = false;
   private open = false;
+  private provider?: string;
+  private model?: string;
   private streamingUsage?: Usage;
   private messageText = "";
   private lastVisible = "";
@@ -31,6 +36,7 @@ export class ChildEvents {
 
   get activity(): ChildActivity | undefined { return this._activity; }
   get currentTool(): string | undefined { return [...this.tools.keys()].at(-1); }
+  get messageModel(): string | undefined { return this.provider && this.model ? `${this.provider}/${this.model}` : undefined; }
 
   private note(kind?: ChildActivity): void {
     this._activity = this.tools.size ? "tool" : kind;
@@ -38,6 +44,42 @@ export class ChildEvents {
 
   private orderedBlocks(): string {
     return [...this.blocks].sort(([a], [b]) => a - b).map(([, text]) => text).join("\n");
+  }
+
+  private ensureBlock(index: number): boolean {
+    if (this.blocks.has(index)) return true;
+    if (this.blocks.size >= MAX_STREAM_BLOCKS) {
+      this.streamTruncated = true;
+      return false;
+    }
+    this.blocks.set(index, "");
+    return true;
+  }
+
+  private appendStream(index: number, delta: string): void {
+    if (!this.ensureBlock(index)) return;
+    const previous = this.blocks.get(index) ?? "";
+    const remaining = Math.max(0, MAX_STREAM_BYTES - this.streamBytes);
+    if (remaining === 0) {
+      if (delta) this.streamTruncated = true;
+      return;
+    }
+    const bytes = Buffer.byteLength(delta, "utf8");
+    const next = bytes <= remaining ? delta : utf8Prefix(delta, remaining);
+    if (next.length < delta.length) this.streamTruncated = true;
+    if (!next) return;
+    this.streamBytes += Buffer.byteLength(next, "utf8");
+    this.blocks.set(index, previous + next);
+  }
+
+  private completeStream(index: number, content: string): void {
+    if (!this.ensureBlock(index)) return;
+    const previousBytes = Buffer.byteLength(this.blocks.get(index) ?? "", "utf8");
+    const allowed = Math.max(0, MAX_STREAM_BYTES - (this.streamBytes - previousBytes));
+    const next = Buffer.byteLength(content, "utf8") <= allowed ? content : utf8Prefix(content, allowed);
+    if (next.length < content.length) this.streamTruncated = true;
+    this.streamBytes += Buffer.byteLength(next, "utf8") - previousBytes;
+    this.blocks.set(index, next);
   }
 
   /** Returns whether visible state changed. Malformed token payloads throw. */
@@ -48,6 +90,8 @@ export class ChildEvents {
       case "message_start":
         if (event.message?.role !== "assistant") return false;
         this.blocks.clear();
+        this.streamBytes = 0;
+        this.streamTruncated = false;
         this.streamingUsage = undefined;
         this.open = true;
         this.note("model");
@@ -58,20 +102,20 @@ export class ChildEvents {
         switch (update?.type) {
           case "text_start": {
             if (!Number.isSafeInteger(update.contentIndex) || update.contentIndex < 0) throw new Error("Child RPC emitted a malformed text block index.");
-            this.blocks.set(update.contentIndex, "");
+            this.ensureBlock(update.contentIndex);
             this.note("text");
             break;
           }
           case "text_delta":
             if (typeof update.delta !== "string") throw new Error("Child RPC emitted a malformed text delta.");
             if (!Number.isSafeInteger(update.contentIndex) || update.contentIndex < 0) throw new Error("Child RPC emitted a malformed text block index.");
-            this.blocks.set(update.contentIndex, (this.blocks.get(update.contentIndex) ?? "") + update.delta);
+            this.appendStream(update.contentIndex, update.delta);
             this.note("text");
             break;
           case "text_end":
             if (typeof update.content !== "string") throw new Error("Child RPC emitted malformed completed text.");
             if (!Number.isSafeInteger(update.contentIndex) || update.contentIndex < 0) throw new Error("Child RPC emitted a malformed text block index.");
-            this.blocks.set(update.contentIndex, update.content);
+            this.completeStream(update.contentIndex, update.content);
             this.note("text");
             break;
           case "thinking_start": case "thinking_delta": case "thinking_end": this.note("thinking"); break;
@@ -86,6 +130,13 @@ export class ChildEvents {
           const message = event.message;
           this.open = false;
           this.blocks.clear();
+          this.streamBytes = 0;
+          this.streamTruncated = false;
+          const meta = message as { provider?: unknown; model?: unknown };
+          if (typeof meta.provider === "string" && typeof meta.model === "string") {
+            this.provider = meta.provider;
+            this.model = meta.model;
+          }
           this.stopReason = message.stopReason;
           this.errorMessage = boundedError(message.errorMessage);
           this.messageText = textFromMessage(message);
@@ -137,7 +188,7 @@ export class ChildEvents {
   private visible(): string {
     if (this.open) {
       const current = this.orderedBlocks();
-      if (current) return current;
+      if (current) return this.streamTruncated ? `${current}\n…[stream truncated]…` : current;
     }
     return this.messageText || this.lastVisible;
   }
@@ -155,6 +206,8 @@ export class ChildEvents {
     }
     this.streamingUsage = undefined;
     this.blocks.clear();
+    this.streamBytes = 0;
+    this.streamTruncated = false;
     this.tools.clear();
     this._activity = undefined;
 

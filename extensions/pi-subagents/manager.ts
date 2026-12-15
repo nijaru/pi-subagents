@@ -101,7 +101,7 @@ export class SubagentManager {
       if (sessionKey) this.activeSessions.delete(sessionKey);
       if (!this.closed) {
         try { this.hooks.onUsage?.(result); } catch { /* Usage is best effort. */ }
-        if (background) {
+        if (record.background) {
           try { this.hooks.onBackgroundResult?.(result); } catch { /* Report stays in status. */ }
         }
       }
@@ -145,17 +145,29 @@ export class SubagentManager {
 
   async stop(handle: string): Promise<ChildResult> {
     const record = this.lookup(handle);
+    record.background = false;
     if (!record.run) return this.snapshot(record);
     record.run.cancel();
     return record.done ?? this.snapshot(record);
   }
 
+  /** Disarm pending background report delivery without stopping children. */
+  disarmBackground(): number {
+    let count = 0;
+    for (const record of this.records.values()) {
+      if (!record.background) continue;
+      record.background = false;
+      count++;
+    }
+    return count;
+  }
+
   /** Steer a running child, or resume a stopped persisted child in the background. */
-  async send(handle: string, message: string, signal?: AbortSignal): Promise<ChildResult> {
+  async send(handle: string, message: string, signal?: AbortSignal): Promise<{ mode: "steered" | "resumed"; result: ChildResult }> {
     const record = this.lookup(handle);
     if (record.run) {
       await record.run.steer(message, signal);
-      return this.snapshot(record);
+      return { mode: "steered", result: this.snapshot(record) };
     }
     if (this.closed) throw new Error("The parent session is closing; no children can resume.");
     const sessionFile = record.result?.sessionFile;
@@ -172,7 +184,7 @@ export class SubagentManager {
       resume: sessionFile,
     };
     const run = this.launch(record, task, true);
-    return run.snapshot();
+    return { mode: "resumed", result: run.snapshot() };
   }
 
   pruneFinished(): number {

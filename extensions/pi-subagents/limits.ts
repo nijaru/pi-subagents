@@ -11,3 +11,6 @@ export const MAX_TOOLS = 64;
 export const DEPTH_ENV = "PI_SUBAGENT_DEPTH";
 export const RUN_ID_ENV = "PI_SUBAGENT_RUN_ID";
 export const TOOLS_ENV = "PI_SUBAGENT_TOOLS";
+export const STARTUP_TIMEOUT_MS = 30_000;
+export const MAX_STREAM_BYTES = 2 * 1024 * 1024;
+export const MAX_STREAM_BLOCKS = 1024;

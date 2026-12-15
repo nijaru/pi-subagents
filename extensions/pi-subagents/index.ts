@@ -83,6 +83,10 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerMessageRenderer("subagent-result", renderChildNotice);
+  pi.on("session_tree", () => {
+    pending = [];
+    manager.disarmBackground();
+  });
   pi.on("session_shutdown", () => {
     closed = true;
     pending = [];
@@ -100,7 +104,7 @@ export default function (pi: ExtensionAPI) {
     promptGuidelines: [
       "Use subagent for independent work that benefits from a fresh context: give each child evidence, scope, constraints, expected output, and checks. Keep routine or tightly coupled work local and verify results yourself.",
       "Emit multiple subagent calls in one turn to run them in parallel; blocking calls return all reports together.",
-      "Use background=true only for long independent work; keep working without polling. The report arrives as a message when the child finishes. Do not duplicate delegated work.",
+      "Use background=true only for long independent work; keep working without polling. The report arrives as a message when the child finishes. Background work needs a live session; use blocking calls in print/JSON runs. Do not duplicate delegated work.",
       "Default tools are built-in read/grep/find/ls; request write or custom tools explicitly. Concurrent writers need separate worktrees: a tool allowlist is not a sandbox.",
       'Continue a stopped child saved with persist=true via subagent_control {"action":"send","id":"sa-N","message":"..."}; running children receive a steering instruction. Use stop to cancel and status to inspect.',
     ],
@@ -127,6 +131,7 @@ export default function (pi: ExtensionAPI) {
         }
       }
       const thinking = (params.thinking ?? (model === parentModel ? ctx.thinkingLevel : undefined)) as ThinkingLevel | undefined;
+      if (signal?.aborted) throw new Error("Subagent cancelled.");
       const started = manager.start({
         prompt: params.prompt,
         label: params.label?.trim(),
@@ -173,12 +178,11 @@ export default function (pi: ExtensionAPI) {
         const result = await manager.stop(params.id!.trim());
         return toolResult([result], reportText(result), false);
       }
-      const wasRunning = manager.status(params.id!.trim())[0]!.status === "running";
-      const result = await manager.send(params.id!.trim(), params.message!, signal);
-      const text = wasRunning
-        ? `Steering queued for ${result.id}.`
-        : `Resumed child ${result.id} in the background. Its report will be delivered when it finishes.`;
-      return toolResult([result], text, false);
+      const sent = await manager.send(params.id!.trim(), params.message!, signal);
+      const text = sent.mode === "steered"
+        ? `Steering queued for ${sent.result.id}.`
+        : `Resumed child ${sent.result.id} in the background. Its report will be delivered when it finishes.`;
+      return toolResult([sent.result], text, false);
     },
     renderCall: renderChildCall,
     renderResult: renderChildResult,

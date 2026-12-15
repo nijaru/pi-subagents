@@ -2,6 +2,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 const args = process.argv.slice(2);
+const argValue = (name) => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+const startupMode = process.env.FAKE_CHILD_STARTUP ?? "";
 const sessionIndex = args.indexOf("--session");
 if (sessionIndex >= 0 && args[sessionIndex + 1]) {
   const sessionFile = args[sessionIndex + 1];
@@ -139,7 +144,19 @@ process.stdin.on("data", (chunk) => {
     buffer = buffer.slice(newline + 1);
     if (!line.trim()) continue;
     const command = JSON.parse(line);
-    if (command.type === "prompt") {
+    if (command.type === "get_state") {
+      if (startupMode === "hang") {
+        // Deliberately never respond, simulating a wedged child startup.
+      } else if (startupMode === "error") {
+        responseError(command.id, "get_state", "startup exploded");
+      } else {
+        const modelArg = argValue("--model") ?? "fixture/model";
+        const separator = modelArg.indexOf("/");
+        const provider = separator > 0 ? modelArg.slice(0, separator) : "fixture";
+        const id = separator > 0 ? modelArg.slice(separator + 1) : modelArg;
+        respond(command.id, "get_state", { model: { provider, id }, thinkingLevel: argValue("--thinking") ?? "medium" });
+      }
+    } else if (command.type === "prompt") {
       startPrompt(command);
     } else if (command.type === "steer") {
       respond(command.id, "steer", { disposition: "queued" });

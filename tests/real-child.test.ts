@@ -44,3 +44,34 @@ test("configured real Pi child loads extensions and allows requested custom tool
     await manager.close();
   }
 }, 30_000);
+
+test("real persistent child resumes with session history on send", async () => {
+  using fixture = realRpcFixture((body) => {
+    const text = JSON.stringify(body.messages);
+    if (text.includes("SECOND_TURN")) return { content: "SECOND_ANSWER" };
+    return { content: "FIRST_ANSWER" };
+  });
+  const manager = new SubagentManager();
+  try {
+    const started = manager.start({
+      prompt: "FIRST_TURN", background: false, cwd: fixture.dir, tools: [], model: "fixture/model", persist: true,
+    });
+    const first = await started.done;
+    expect(first.status).toBe("completed");
+    expect(first.output).toBe("FIRST_ANSWER");
+    expect(first.sessionFile).toBeDefined();
+    expect(fs.existsSync(first.sessionFile!)).toBe(true);
+
+    const resumed = await manager.send(started.handle, "SECOND_TURN");
+    expect(resumed.mode).toBe("resumed");
+    expect(resumed.result.status).toBe("running");
+    const second = await manager.join(started.handle);
+    expect(second.status).toBe("completed");
+    expect(second.output).toBe("SECOND_ANSWER");
+    expect(second.sessionFile).toBe(first.sessionFile);
+    const secondRequest = fixture.requests.find((request: any) => JSON.stringify(request.messages).includes("SECOND_TURN"));
+    expect(JSON.stringify(secondRequest?.messages)).toContain("FIRST_ANSWER");
+  } finally {
+    await manager.close();
+  }
+}, 30_000);

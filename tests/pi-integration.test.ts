@@ -166,6 +166,7 @@ test("real RPC parent receives a background report in a new turn", async () => {
   const events = createInterface({ input: proc.stdout });
   let settled = 0;
   let customReport = false;
+  let usageEntry = false;
   const prompt = (message: string) => proc.stdin.write(JSON.stringify({ type: "prompt", message }) + "\n");
   try {
     prompt("PARENT_SENTINEL");
@@ -174,6 +175,9 @@ test("real RPC parent receives a background report in a new turn", async () => {
       if (event.type === "message_end" && event.message.role === "custom" && event.message.customType === "subagent-result") {
         customReport = true;
       }
+      if (event.type === "entry_appended" && event.entry?.type === "usage" && event.entry.kind === "subagent") {
+        usageEntry = true;
+      }
       if (event.type !== "agent_settled") continue;
       if (++settled === 1) {
         releaseChild.resolve();
@@ -181,8 +185,8 @@ test("real RPC parent receives a background report in a new turn", async () => {
         break;
       }
     }
-    expect({ settled, sawReportRequest, customReport, stderr: Buffer.concat(errors).toString() })
-      .toEqual({ settled: 2, sawReportRequest: true, customReport: true, stderr: "" });
+    expect({ settled, sawReportRequest, customReport, usageEntry, stderr: Buffer.concat(errors).toString() })
+      .toEqual({ settled: 2, sawReportRequest: true, customReport: true, usageEntry: true, stderr: "" });
   } finally {
     releaseChild.resolve();
     proc.stdin.end();
@@ -190,3 +194,116 @@ test("real RPC parent receives a background report in a new turn", async () => {
     clearTimeout(deadline);
   }
 }, 60_000);
+
+test("real Pi parent inspects and stops a background child through subagent_control", async () => {
+  const dir = tempDir();
+  const releaseChild = Promise.withResolvers<void>();
+  const requests: any[] = [];
+  let parentDone = false;
+  let extraRequest = false;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const bytes = Buffer.from(await request.arrayBuffer());
+      const body = JSON.parse((request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes).toString()) as any;
+      requests.push(body);
+      const messages = body.messages ?? body.input;
+      const text = JSON.stringify(messages);
+      const isParent = text.includes("PARENT_SENTINEL");
+      const isChild = text.includes("CHILD_SENTINEL") && !isParent;
+      if (isChild) {
+        await releaseChild.promise;
+        return stream({ content: "CHILD_NEVER_DONE" });
+      }
+      if (parentDone) {
+        extraRequest = true;
+        return stream({ content: "UNEXPECTED" });
+      }
+      const toolResults = messages.filter((message: any) => message.role === "tool");
+      const lastTool = toolResults.length ? String(toolResults.at(-1).content ?? "") : "";
+      const toolDecl = (name: string) => body.tools?.map((candidate: any) => candidate.function ?? candidate).find((candidate: any) => candidate.name === name);
+      const args = (name: string, input: any) => JSON.stringify({
+        ...Object.fromEntries(Object.keys(toolDecl(name)?.parameters.properties ?? {}).map((key) => [key, null])),
+        ...input,
+      });
+      if (toolResults.length === 0) {
+        return stream({ tool_calls: [{ index: 0, id: "spawn", type: "function", function: {
+          name: "subagent", arguments: args("subagent", { prompt: "CHILD_SENTINEL wait", tools: [], background: true }),
+        } }] });
+      }
+      const handle = /Started child (sa-\d+)/.exec(JSON.stringify(messages))?.[1];
+      if (!handle) return stream({ content: "MISSING_HANDLE" });
+      if (toolResults.length === 1) {
+        return stream({ tool_calls: [{ index: 0, id: "status", type: "function", function: {
+          name: "subagent_control", arguments: args("subagent_control", { action: "status", id: handle }),
+        } }] });
+      }
+      if (toolResults.length === 2) {
+        return stream({ tool_calls: [{ index: 0, id: "stop", type: "function", function: {
+          name: "subagent_control", arguments: args("subagent_control", { action: "stop", id: handle }),
+        } }] });
+      }
+      parentDone = true;
+      return stream({ content: lastTool.includes("cancelled") ? "PARENT_DONE" : "STOP_FAILED" });
+    },
+  });
+  function stream(delta: any) {
+    const chunk = (part: any, finishReason: string | null) => `data: ${JSON.stringify({
+      id: "completion", object: "chat.completion.chunk", created: 0, model: "model",
+      choices: [{ index: 0, delta: part, finish_reason: finishReason }],
+      usage: finishReason ? { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } : undefined,
+    })}\n\n`;
+    return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, delta.tool_calls ? "tool_calls" : "stop") + "data: [DONE]\n\n", {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  }
+  let proc: ReturnType<typeof Bun.spawn> | undefined;
+  const saved = { ...process.env };
+  try {
+    fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
+      baseUrl: `http://127.0.0.1:${server.port}/v1`, api: "openai-completions", apiKey: "test-only",
+      models: [{ id: "model", contextWindow: 128000, maxTokens: 1024, compat: { supportsStrictMode: true } }],
+    } } }));
+    process.env.HOME = dir;
+    process.env.PI_CODING_AGENT_DIR = dir;
+    process.env.PI_OFFLINE = "1";
+    process.env.PI_SKIP_VERSION_CHECK = "1";
+    delete process.env.PI_SUBAGENT_CLI;
+    const cli = path.resolve(import.meta.dir, "../node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
+    const extension = path.resolve(import.meta.dir, "../extensions/pi-subagents/index.ts");
+    proc = Bun.spawn([
+      "node", cli, "--mode", "json", "-p", "--no-session", "--extension", extension,
+      "--tools", "subagent,subagent_control", "--model", "fixture/model",
+      "PARENT_SENTINEL: delegate then inspect and stop.",
+    ], {
+      cwd: dir, env: { ...process.env, PI_SUBAGENT_DEPTH: "0" }, stdout: "pipe", stderr: "pipe",
+    });
+    const stdout = new Response(proc.stdout as ReadableStream).text();
+    const stderr = new Response(proc.stderr as ReadableStream).text();
+    const deadline = setTimeout(() => proc?.kill(), 25_000);
+    const exit = await proc.exited;
+    clearTimeout(deadline);
+    const out = await stdout;
+    const err = await stderr;
+    expect({ exit, stderr: err }).toEqual({ exit: 0, stderr: "" });
+    expect(out).toContain("PARENT_DONE");
+    expect(extraRequest).toBe(false);
+    const events = out.trim().split("\n").map((line) => JSON.parse(line));
+    const controlResults = events.filter((event) => event.type === "message_end" && event.message.role === "toolResult" && event.message.toolName === "subagent_control");
+    expect(controlResults).toHaveLength(2);
+    expect(JSON.stringify(controlResults[0].message)).toContain("running");
+    expect(controlResults[1].message.details.results[0].status).toBe("cancelled");
+    const declaration = requests[0].tools.map((candidate: any) => candidate.function ?? candidate).find((candidate: any) => candidate.name === "subagent_control");
+    expect(declaration.description).toContain("Control subagent children");
+    expect(declaration.strict).toBe(true);
+    expect(declaration.parameters.required).toContain("action");
+  } finally {
+    releaseChild.resolve();
+    proc?.kill();
+    server.stop(true);
+    Object.assign(process.env, saved);
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);

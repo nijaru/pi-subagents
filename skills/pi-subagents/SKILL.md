@@ -40,7 +40,7 @@ Omitted `tools` selects active built-in `read`, `grep`, `find`, and `ls`. Reques
 
 Give concurrent writers separate worktrees through `cwd`, including parent-versus-child writers. Processes share the selected workspace; the extension does not arbitrate write ownership.
 
-`model` is an exact `provider/model-id`, defaulting to the parent's model. Omitted `thinking` inherits parent effort for the same model; a different model uses its Pi defaults. An explicitly unsupported effort fails before prompting. Reports show the requested effective model and effort.
+`model` is an exact `provider/model-id`, defaulting to the parent's model. Omitted `thinking` inherits parent effort for the same model; a different model uses its Pi defaults. Startup verifies the effective model and effort against the request (one internal 30-second handshake) before prompting; an explicit unsupported effort fails before task work. Reports show the verified effective model and effort.
 
 Project trust is not inherited. RPC cannot show trust prompts; set `trustProject: true` for a one-shot `--approve` when child project resources are needed.
 

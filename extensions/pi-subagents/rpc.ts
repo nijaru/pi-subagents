@@ -68,15 +68,19 @@ export class ChildRpc {
 
   get diagnostics(): string { return this.stderr; }
 
-  /** Waits until the command settles or the child execution ends; no separate command clock. */
-  request<T extends RpcCommand["type"]>(command: Extract<RpcCommand, { type: T }>, signal?: AbortSignal): Promise<Success<T>> {
+  /** Waits until the command settles, the optional internal timeout expires, or the child execution ends. */
+  request<T extends RpcCommand["type"]>(command: Extract<RpcCommand, { type: T }>, signal?: AbortSignal, timeoutMs?: number): Promise<Success<T>> {
     if (signal?.aborted) return Promise.reject(new RpcCommandError("RPC command cancelled before sending; child continues.", "not_sent"));
     if (this.closed) return Promise.reject(new RpcCommandError("Child execution ended before sending.", "not_sent"));
     if (this.pending.size >= MAX_RPC_PENDING) return Promise.reject(new RpcCommandError("Too many outstanding child RPC commands; command was not sent.", "not_sent"));
     const id = `subagent-${++this.nextId}`;
     return new Promise((resolve, reject) => {
+      const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+        this.pending.get(id)?.reject(new RpcCommandError(`Timed out waiting for child RPC ${command.type}.`, "unknown"));
+      }, timeoutMs);
+      timer?.unref?.();
       const abort = () => this.pending.get(id)?.reject(new RpcCommandError("RPC command cancelled; child continues.", "unknown"));
-      const finish = () => { signal?.removeEventListener("abort", abort); this.pending.delete(id); };
+      const finish = () => { if (timer) clearTimeout(timer); signal?.removeEventListener("abort", abort); this.pending.delete(id); };
       // Register before writing: a fast response must never miss its waiter.
       this.pending.set(id, {
         command: command.type,

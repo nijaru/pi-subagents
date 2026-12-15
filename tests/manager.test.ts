@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { SubagentManager } from "../extensions/pi-subagents/manager.ts";
+import { startChild } from "../extensions/pi-subagents/child.ts";
 import type { ChildResult } from "../extensions/pi-subagents/types.ts";
 
 const fakeCli = path.resolve(import.meta.dir, "fixtures/fake-child.mjs");
@@ -111,8 +112,9 @@ test("failure, incomplete, cancellation, EOF, exit, and malformed output are pre
 test("send steers a running child", async () => {
   await withManager(async ({ manager, start }) => {
     const started = start("SCENARIO_STEER");
-    const queued = await manager.send(started.handle, "change plan");
-    expect(queued.status).toBe("running");
+    const steered = await manager.send(started.handle, "change plan");
+    expect(steered.mode).toBe("steered");
+    expect(steered.result.status).toBe("running");
     const result = await manager.join(started.handle);
     expect(result.status).toBe("completed");
     expect(result.output).toContain("STEERED:change plan");
@@ -139,7 +141,8 @@ test("persisted child session resumes in the background on send", async () => {
     expect(fs.existsSync(first.sessionFile!)).toBe(true);
 
     const resumed = await manager.send(started.handle, "SCENARIO_OK follow-up");
-    expect(resumed).toMatchObject({ id: started.handle, status: "running" });
+    expect(resumed.mode).toBe("resumed");
+    expect(resumed.result).toMatchObject({ id: started.handle, status: "running" });
     const second = await manager.join(started.handle);
     expect(second.status).toBe("completed");
     expect(second.output).toContain("SCENARIO_OK follow-up");
@@ -185,4 +188,60 @@ test("shutdown cancels active children, skips notifications, and rejects new sta
     expect(backgrounds).toEqual([]);
     expect(() => start("SCENARIO_OK")).toThrow("closing");
   });
+});
+
+test("stopping a background child does not also deliver a duplicate report", async () => {
+  await withManager(async ({ manager, backgrounds, start }) => {
+    const started = start("SCENARIO_STALL", { background: true });
+    const stopped = await manager.stop(started.handle);
+    expect(stopped.status).toBe("cancelled");
+    await Bun.sleep(50);
+    expect(backgrounds).toEqual([]);
+  });
+});
+
+test("disarmBackground suppresses pending background delivery without stopping children", async () => {
+  await withManager(async ({ manager, backgrounds, start }) => {
+    const started = start("SCENARIO_SLOW", { background: true });
+    expect(manager.disarmBackground()).toBe(1);
+    const result = await manager.join(started.handle);
+    expect(result.status).toBe("completed");
+    await Bun.sleep(50);
+    expect(backgrounds).toEqual([]);
+  });
+});
+
+test("startup errors fail cleanly and release the admission slot", async () => {
+  await withManager(async ({ start }) => {
+    process.env.FAKE_CHILD_STARTUP = "error";
+    try {
+      const failed = await start("SCENARIO_OK").done;
+      expect(failed.status).toBe("failed");
+      expect(failed.error).toContain("startup exploded");
+    } finally {
+      delete process.env.FAKE_CHILD_STARTUP;
+    }
+    const ok = await start("SCENARIO_OK").done;
+    expect(ok.status).toBe("completed");
+  });
+});
+
+test("a startup RPC timeout fails cleanly instead of holding a child forever", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-timeout-"));
+  const saved = { ...process.env };
+  process.env.PI_SUBAGENT_CLI = fakeCli;
+  process.env.PI_SUBAGENT_SESSION_DIR = path.join(dir, "sessions");
+  process.env.FAKE_CHILD_STARTUP = "hang";
+  try {
+    const run = startChild({
+      id: "startup-hang", prompt: "never starts", cwd: dir, tools: [], model: "fixture/model",
+    }, "sa-timeout", { startupTimeoutMs: 50 });
+    const result = await run.done;
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("Timed out waiting for child RPC get_state");
+  } finally {
+    Object.assign(process.env, saved);
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
