@@ -89,6 +89,8 @@ test("/subagents <id> inspects a retained report without another turn", async ()
     await h.commands.get("subagents").handler(id, { ui });
     expect(messages[0]).toContain("SCENARIO_OK ITEM");
     expect(messages[0]).not.toContain("\u001b");
+    await h.commands.get("subagents").handler(`stop ${id}`, { ui });
+    expect(messages[1]).toContain("SCENARIO_OK ITEM");
     expect(h.sent).toEqual([]);
     expect(h.usages).toHaveLength(1);
   } finally {

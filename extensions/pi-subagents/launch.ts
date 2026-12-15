@@ -3,14 +3,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir } from "@earendil-works/pi-coding-agent";
-import { DEPTH_ENV, RUN_ID_ENV, TOOLS_ENV } from "./limits.ts";
+import { DEPTH_ENV, MCP_RESOURCE_TOOLS, RUN_ID_ENV, TOOLS_ENV, isMcpTool } from "./limits.ts";
 import { childProfile } from "./params.ts";
 import type { ChildTask } from "./types.ts";
 
-export const MCP_RESOURCE_TOOLS = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"] as const;
-export function isMcpTool(name: string): boolean {
-  return name.startsWith("mcp__") || (MCP_RESOURCE_TOOLS as readonly string[]).includes(name);
-}
+export { MCP_RESOURCE_TOOLS, isMcpTool };
 
 function findOnPath(name: string): string | undefined {
   for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -41,10 +38,12 @@ export function canonicalSession(file: string): string {
 }
 
 function sessionCwd(file: string): string | undefined {
+  let stats: fs.Stats;
+  try { stats = fs.statSync(file); } catch { return undefined; }
+  if (!stats.isFile()) throw new Error(`Child session must be a regular file: ${file}`);
   try {
     const fd = fs.openSync(file, fs.constants.O_RDONLY);
     try {
-      if (!fs.fstatSync(fd).isFile()) throw new Error(`Child session must be a regular file: ${file}`);
       const buffer = Buffer.alloc(64 * 1024);
       const length = fs.readSync(fd, buffer, 0, buffer.length, 0);
       const header = JSON.parse(buffer.toString("utf8", 0, length).split("\n", 1)[0] ?? "");
@@ -65,8 +64,8 @@ export function childEnvironment(childRunId: string, cwd: string, tools: readonl
 }
 
 export function isChildProcess(): boolean {
-  const depth = process.env[DEPTH_ENV];
-  return depth !== undefined && depth !== "0";
+  const depth = process.env[DEPTH_ENV]?.trim();
+  return depth !== undefined && depth !== "" && depth !== "0";
 }
 
 export interface RpcInvocation {
@@ -86,7 +85,7 @@ export function excludedChildTools(selected: readonly string[]): string[] {
   return [...excluded];
 }
 
-export function getRpcInvocation(task: ChildTask): RpcInvocation {
+export function getRpcInvocation(task: ChildTask, name = task.id): RpcInvocation {
   const cli = process.env.PI_SUBAGENT_CLI
     ? path.resolve(process.env.PI_SUBAGENT_CLI)
     : path.join(getPackageDir(), "dist", "cli.js");
@@ -102,7 +101,13 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
     sessionFile = canonicalSession(task.resumeFile);
     const savedCwd = sessionCwd(sessionFile);
     if (!savedCwd) throw new Error(`Cannot verify the workspace of session ${sessionFile}.`);
-    if (fs.realpathSync.native(savedCwd) !== fs.realpathSync.native(task.cwd)) {
+    let savedRoot: string;
+    try { savedRoot = fs.realpathSync.native(savedCwd); }
+    catch { throw new Error(`Session workspace ${savedCwd} is no longer accessible; start a new session.`); }
+    let requestedRoot: string;
+    try { requestedRoot = fs.realpathSync.native(task.cwd); }
+    catch { throw new Error(`Working directory ${task.cwd} is not accessible; start a new session.`); }
+    if (savedRoot !== requestedRoot) {
       throw new Error(`Session workspace ${savedCwd} does not match requested cwd ${task.cwd}; resume in its original directory or start a new session.`);
     }
   } else if (task.persist === true) {
@@ -115,7 +120,7 @@ export function getRpcInvocation(task: ChildTask): RpcInvocation {
 
   if (sessionFile) args.push("--session", sessionFile);
   else args.push("--no-session");
-  args.push("--name", task.id);
+  args.push("--name", name);
 
   if (task.tools.length) args.push("--tools", task.tools.join(","));
   else args.push("--no-tools");

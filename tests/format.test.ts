@@ -4,7 +4,7 @@ import { ChildEvents } from "../extensions/pi-subagents/events.ts";
 import { finalizeOutput, reportText, summaryLine, truncateHeadTail, utf8Prefix, withCredentialHint } from "../extensions/pi-subagents/format.ts";
 import { renderChildNotice, renderChildResult, stripTerminalControls } from "../extensions/pi-subagents/render.ts";
 import { MAX_INLINE_OUTPUT_BYTES, MAX_STREAM_BYTES } from "../extensions/pi-subagents/limits.ts";
-import type { ChildResult } from "../extensions/pi-subagents/types.ts";
+import { addUsage, emptyUsage, type ChildResult } from "../extensions/pi-subagents/types.ts";
 
 const baseResult = (patch: Partial<ChildResult> = {}): ChildResult => ({
   id: "sa-1", status: "completed", output: "ANSWER", startedAt: 1000, finishedAt: 2000, ...patch,
@@ -45,6 +45,19 @@ test("report text renders completed, failed, running, and session states", () =>
   expect(reportText(baseResult({ status: "failed", output: "PARTIAL", error: "provider died" }))).toContain("Partial output:\nPARTIAL");
   expect(reportText(baseResult({ sessionFile: "/tmp/s.jsonl" }))).toContain("Session: /tmp/s.jsonl");
   expect(withCredentialHint("No API key")).toContain("Hint:");
+});
+
+test("provider cost attribution starts false and requires every usage to report it", () => {
+  const summary = emptyUsage();
+  expect(summary.cost.totalFromProvider).toBe(false);
+  const usage = (provider: boolean) => ({
+    input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: provider ? 1 : 0, totalFromProvider: provider },
+  });
+  addUsage(summary, usage(true));
+  expect(summary.cost.totalFromProvider).toBe(true);
+  addUsage(summary, usage(false));
+  expect(summary.cost.totalFromProvider).toBe(false);
 });
 
 test("stream reduces to final answer, excludes tool narration, and aggregates usage", () => {

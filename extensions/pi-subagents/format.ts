@@ -73,9 +73,13 @@ export function finalizeOutput(text: string, id: string): { output: string; outp
     const output = truncateHeadTail(text, MAX_INLINE_OUTPUT_BYTES);
     return { output };
   }
-  const prefix = utf8Prefix(text, Math.max(0, MAX_INLINE_OUTPUT_BYTES - 1024));
-  const keptBytes = Buffer.byteLength(prefix, "utf8");
-  const marker = `\n\n[Output truncated: kept ${keptBytes} of ${totalBytes} bytes. Full output: ${file}]`;
+  const markerFor = (keptBytes: number) => `\n\n[Output truncated: kept ${keptBytes} of ${totalBytes} bytes. Full output: ${file}]`;
+  let prefix = utf8Prefix(text, Math.max(0, MAX_INLINE_OUTPUT_BYTES - Buffer.byteLength(markerFor(MAX_INLINE_OUTPUT_BYTES), "utf8")));
+  let marker = markerFor(Buffer.byteLength(prefix, "utf8"));
+  if (Buffer.byteLength(prefix + marker, "utf8") > MAX_INLINE_OUTPUT_BYTES) {
+    prefix = utf8Prefix(prefix, Math.max(0, MAX_INLINE_OUTPUT_BYTES - Buffer.byteLength(marker, "utf8")));
+    marker = markerFor(Buffer.byteLength(prefix, "utf8"));
+  }
   const output = `${prefix}${marker}`;
   if (Buffer.byteLength(output, "utf8") <= MAX_INLINE_OUTPUT_BYTES) return { output, outputFile: file };
   return { output: prefix, outputFile: file };

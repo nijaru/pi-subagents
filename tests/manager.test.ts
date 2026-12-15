@@ -100,7 +100,7 @@ test("failure, incomplete, cancellation, EOF, exit, and malformed output are pre
 
     const exited = await run("SCENARIO_EXIT");
     expect(exited.status).toBe("failed");
-    expect(exited.error).toMatch(/exited before completion|stdout closed before completion/);
+    expect(exited.error).toContain("exited before completion (code=3 signal=null)");
 
     const malformed = await run("SCENARIO_MALFORMED");
     expect(malformed.status).toBe("failed");
@@ -171,6 +171,22 @@ test("resume creates a distinct background run on the saved conversation", async
   });
 });
 
+test("resume pins the configured model instead of the provider-reported response model", async () => {
+  await withManager(async ({ dir, manager, start }) => {
+    const child = start("SCENARIO_ALIAS_MODEL", { model: undefined, persist: true });
+    const first = await child.done;
+    expect(first.model).toBe("fixture/actual-model");
+    expect(first.resumable).toBe(true);
+    const next = manager.start({ resume: child.handle, prompt: "SCENARIO_OK follow-up", background: false });
+    expect((await next.done).status).toBe("completed");
+    const captures = captureFiles(dir);
+    expect(captures).toHaveLength(2);
+    expect(captures.filter(({ args }) => args.includes("--model"))).toHaveLength(1);
+    const resumed = captures.find(({ args }) => args.includes("--session") && args.includes("--model"));
+    expect(resumed.args).toEqual(expect.arrayContaining(["--model", "fixture/model"]));
+  });
+});
+
 test("resume pins the original defaults without reusing one-shot project approval", async () => {
   await withManager(async ({ dir, manager, start }) => {
     const child = start("FIRST", { trustProject: true, persist: true });
@@ -191,6 +207,19 @@ test("resume rejects ephemeral children and steering never restarts them", async
     expect(() => manager.start({ resume: started.handle, prompt: "next", background: false })).toThrow("persist: true");
     await expect(manager.steer(started.handle, "next")).rejects.toThrow("finished");
     await expect(manager.steer("sa-999999", "next")).rejects.toThrow("Unknown child");
+  });
+});
+
+test("clear drops retained reports and pending background delivery", async () => {
+  await withManager(async ({ manager, backgrounds, start }) => {
+    const child = start("SCENARIO_OK", { background: true });
+    await child.done;
+    expect(manager.pruneFinished()).toBe(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await Bun.sleep(20);
+    expect(backgrounds).toEqual([]);
+    expect(manager.list()).toEqual([]);
+    expect(() => manager.inspect(child.handle)).toThrow("Unknown child");
   });
 });
 

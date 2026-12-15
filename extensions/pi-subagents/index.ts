@@ -1,7 +1,7 @@
 /** Extension entry point: two tools, background report delivery, the /subagents command, and rendering. */
 import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { Check, Errors } from "typebox/value";
-import { boundedError, reportText, statusText, summaryLine } from "./format.ts";
+import { reportText, statusText, summaryLine } from "./format.ts";
 import { isChildProcess } from "./launch.ts";
 import { SubagentManager } from "./manager.ts";
 import {
@@ -162,7 +162,7 @@ export default function (pi: ExtensionAPI) {
         try {
           if (id) {
             const result = await manager.stop(id);
-            notify(`${summaryLine(result)}\n${boundedError(result.error) ?? ""}`.trim());
+            notify(reportText(result));
           } else {
             notify(reportText(manager.inspect(action)));
           }

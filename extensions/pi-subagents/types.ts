@@ -76,6 +76,8 @@ export function failed(result: ChildResult): boolean {
   return result.status === "failed" || result.status === "cancelled" || result.status === "incomplete";
 }
 
+const providerCostTotals = new WeakMap<UsageSummary, boolean>();
+
 export function emptyUsage(): UsageSummary {
   return {
     input: 0,
@@ -83,7 +85,7 @@ export function emptyUsage(): UsageSummary {
     cacheRead: 0,
     cacheWrite: 0,
     totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: true },
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: false },
     turns: 0,
   };
 }
@@ -99,7 +101,11 @@ export function addUsage(target: UsageSummary, usage: ChildUsage): void {
   target.cost.cacheRead += usage.cost?.cacheRead || 0;
   target.cost.cacheWrite += usage.cost?.cacheWrite || 0;
   target.cost.total += usage.cost?.total || 0;
-  target.cost.totalFromProvider = target.cost.totalFromProvider === true && usage.cost?.totalFromProvider === true;
+  const providerReported = usage.cost?.totalFromProvider === true;
+  const previous = providerCostTotals.get(target);
+  const aggregate = previous === undefined ? providerReported : previous && providerReported;
+  providerCostTotals.set(target, aggregate);
+  target.cost.totalFromProvider = aggregate;
   if (usage.cacheWrite1h !== undefined) target.cacheWrite1h = (target.cacheWrite1h || 0) + usage.cacheWrite1h;
   if (usage.reasoning !== undefined) target.reasoning = (target.reasoning || 0) + usage.reasoning;
   if (usage.imageOutput !== undefined) target.imageOutput = (target.imageOutput || 0) + usage.imageOutput;

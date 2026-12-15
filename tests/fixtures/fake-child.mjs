@@ -126,6 +126,11 @@ function runScenario() {
     setTimeout(() => { emitAnswer("SLOW_DONE"); settle(); }, 250);
     return;
   }
+  if (mode === "alias") {
+    emitAnswer("ALIAS_DONE", "stop", { model: "actual-model" });
+    settle();
+    return;
+  }
   emitAnswer(`OK:${message}`);
   settle();
 }
@@ -147,6 +152,7 @@ function startPrompt(command) {
   else if (message.includes("SCENARIO_STEER")) mode = "steer";
   else if (message.includes("SCENARIO_TOOLS")) mode = "tools";
   else if (message.includes("SCENARIO_SLOW")) mode = "slow";
+  else if (message.includes("SCENARIO_ALIAS_MODEL")) mode = "alias";
   else mode = "ok";
   respond(command.id, "prompt", { disposition: "started" });
   setImmediate(runScenario);

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import * as fs from "node:fs";
 import { ChildEvents, type ChildEnd } from "./events.ts";
 import { boundedError, finalizeOutput } from "./format.ts";
-import { GUARD_STATUS, STARTUP_TIMEOUT_MS } from "./limits.ts";
+import { GUARD_MISSING, GUARD_STATUS, STARTUP_TIMEOUT_MS } from "./limits.ts";
 import { childEnvironment, getRpcInvocation } from "./launch.ts";
 import { ChildRpc, type ChildEvent } from "./rpc.ts";
 import type { ChildResult, ChildTask } from "./types.ts";
@@ -37,6 +37,10 @@ export class ChildRun {
     } = {},
   ) {
     this.sessionFile = task.resumeFile;
+  }
+
+  get resolvedModel(): string | undefined {
+    return this.effectiveModel ?? this.task.model;
   }
 
   private metadata() {
@@ -119,7 +123,7 @@ export class ChildRun {
   }
 
   private async initialize(): Promise<void> {
-    const invocation = getRpcInvocation(this.task);
+    const invocation = getRpcInvocation(this.task, this.handle);
     this.sessionFile = invocation.sessionFile;
     const env = childEnvironment(this.task.id, this.task.cwd, this.task.tools);
     const child = this.child = spawn(invocation.command, invocation.args, {
@@ -127,7 +131,11 @@ export class ChildRun {
     });
     const rpc = this.rpc = new ChildRpc(child, (event) => this.handleEvent(event), (error) => this.fail(error));
     // EOF can arrive without process exit, even before prompt acknowledgment.
-    void rpc.drained.then(() => {
+    void rpc.drained.then(async () => {
+      if (hasExited(child)) return;
+      // On Unix, stdout can close just before the exit event. Give the process
+      // a moment to report its real code or signal before classifying EOF.
+      await waitForExit(child, 50);
       if (!hasExited(child)) this.fail(new Error("Child RPC stdout closed before completion."));
     });
     child.once("error", (error) => this.fail(new Error(`Child RPC process error: ${error.message}`)));
@@ -171,10 +179,15 @@ export class ChildRun {
     const end = await this.ended.promise;
     const cleanupWarning = await stopProcess(this.child);
     const outcome = this.events.finish(end, this.rpc?.diagnostics ?? "");
-    const error = [outcome.error, cleanupWarning].filter(Boolean).join("\n");
+    const guardFailure = this.guardStatus?.startsWith(GUARD_MISSING) ? this.guardStatus : undefined;
+    const status = guardFailure && outcome.status === "cancelled" ? "failed" : outcome.status;
+    const errorText = guardFailure && (outcome.status === "cancelled" || !outcome.error?.includes(guardFailure))
+      ? guardFailure
+      : outcome.error;
+    const error = [errorText, cleanupWarning].filter(Boolean).join("\n");
     const sessionFile = this.sessionFile;
     return {
-      ...this.metadata(), status: outcome.status, finishedAt: Date.now(),
+      ...this.metadata(), status, finishedAt: Date.now(),
       ...finalizeOutput(outcome.output, this.handle),
       ...(error ? { error } : {}),
       ...(!cleanupWarning && sessionFile && fs.existsSync(sessionFile) ? { sessionFile } : {}),

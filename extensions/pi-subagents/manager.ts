@@ -65,7 +65,7 @@ export class SubagentManager {
         if (this.finished.size >= MAX_RETAINED) this.finished.delete(this.finished.keys().next().value!);
         // Remember resolved defaults, but never carry --approve into another process.
         const saved = result.sessionFile ? {
-          ...settings, model: settings.model ?? result.model, thinking: settings.thinking ?? result.thinking,
+          ...settings, model: settings.model ?? run.resolvedModel ?? result.model, thinking: settings.thinking ?? result.thinking,
           fullConfig: settings.fullConfig || trustProject,
         } : undefined;
         if (saved) result.resumable = true;
@@ -154,6 +154,9 @@ export class SubagentManager {
   pruneFinished(): number {
     const count = this.finished.size;
     this.finished.clear();
+    this.pending.clear();
+    if (this.scheduled) clearImmediate(this.scheduled);
+    this.scheduled = undefined;
     return count;
   }
 

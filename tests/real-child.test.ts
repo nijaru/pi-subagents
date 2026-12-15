@@ -60,6 +60,21 @@ test("configured child fails before model work when a parent-only tool is missin
   }
 }, 30_000);
 
+test("configured child fails before model work when an MCP tool is unavailable at the first prompt", async () => {
+  using fixture = realRpcFixture();
+  const manager = new SubagentManager();
+  try {
+    const result = await manager.start({
+      prompt: "inspect", background: false, cwd: fixture.dir, tools: ["read", "mcp__missing__tool"], model: "fixture/model",
+    }).done;
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("Missing child tools: mcp__missing__tool");
+    expect(fixture.requests).toHaveLength(0);
+  } finally {
+    await manager.close();
+  }
+}, 30_000);
+
 test("parallel real children preserve both answers when one is steered", async () => {
   const bothStarted = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();

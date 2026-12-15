@@ -69,7 +69,7 @@ The new run inherits the workspace, tools, model, effort and configuration. You 
 
 ## Execution and recovery
 
-Children run `pi --mode rpc` and cannot delegate. Read-only and reasoning-only tasks normally skip ambient extensions and MCP. Mutation or custom tools, `fullConfig`, and `trustProject` load the configured tool stack. A child guard checks requested tools at startup and blocks direct and nested calls outside the allowlist. Runtime-only parent tools, providers and permission state aren't copied. The child inherits the process environment, including credentials. **Tool allowlists aren't sandboxes.**
+Children run `pi --mode rpc` and cannot delegate. Read-only and reasoning-only tasks normally skip ambient extensions and MCP. Mutation or custom tools, `fullConfig`, and `trustProject` load the configured tool stack. A child guard verifies requested tools before model work (MCP tools once the server connects) and blocks direct and nested calls outside the allowlist. Runtime-only parent tools, providers and permission state aren't copied. The child inherits the process environment, including credentials. **Tool allowlists aren't sandboxes.**
 
 Startup verifies model and effort with one `get_state` handshake (30 seconds). There's no execution deadline or separate timeout on Pi's prompt preflight. Stop a stuck child by handle. Cleanup closes RPC stdin, then escalates through `SIGTERM` and `SIGKILL` for surviving POSIX group members. Windows uses `taskkill /t /f` best effort. Unconfirmed cleanup produces a warning and disables resume. A hard crash or processes outside the group can leave work running.
 

@@ -128,6 +128,7 @@ export function validateSubagent(params: SubagentParams): void {
 
 export function validateControl(params: ControlParams): void {
   stringLimit(params.id, "id", 128);
+  if (params.id !== undefined && !params.id.trim()) throw new Error("id must not be blank.");
   byteLimit(params.message, "message", MAX_PROMPT_BYTES);
   if (params.action !== "status" && !params.id?.trim()) throw new Error(`${params.action} requires id.`);
   if (params.action === "steer") {

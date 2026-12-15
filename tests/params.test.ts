@@ -55,6 +55,7 @@ test("control validation enforces action-specific fields", () => {
   validateControl({ action: "steer", id: "sa-1", message: "next" });
   validateControl({ action: "stop", id: "sa-1" });
   expect(() => validateControl({ action: "status", message: "x" })).toThrow("only accepted by steer");
+  expect(() => validateControl({ action: "status", id: "   " })).toThrow("id must not be blank");
   expect(() => validateControl({ action: "steer", id: "sa-1" })).toThrow("non-blank message");
   expect(() => validateControl({ action: "steer", id: "sa-1", message: "  " })).toThrow("non-blank message");
   expect(() => validateControl({ action: "steer", message: "x" })).toThrow("requires id");
@@ -147,6 +148,7 @@ test("resume validates the saved session workspace", () => {
       expect(resumed.args).toEqual(expect.arrayContaining(["--session", resumed.sessionFile]));
       expect(() => getRpcInvocation({ id: "run-6", prompt: "p", cwd: other, tools: [], resumeFile: session })).toThrow("does not match requested cwd");
       expect(() => getRpcInvocation({ id: "run-7", prompt: "p", cwd: dir, tools: [], resumeFile: path.join(dir, "missing.jsonl") })).toThrow("does not exist");
+      expect(() => getRpcInvocation({ id: "run-8", prompt: "p", cwd: dir, tools: [], resumeFile: dir })).toThrow("regular file");
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -167,6 +169,55 @@ test("child environment replaces parent session identity and carries allowlist",
   });
   expect(isChildProcess()).toBe(false);
   withEnv({ PI_SUBAGENT_DEPTH: "1" }, () => expect(isChildProcess()).toBe(true));
+  withEnv({ PI_SUBAGENT_DEPTH: "" }, () => expect(isChildProcess()).toBe(false));
+  withEnv({ PI_SUBAGENT_DEPTH: "  " }, () => expect(isChildProcess()).toBe(false));
+});
+
+test("guard verifies configured tools and defers async MCP startup", () => {
+  const saved = process.env[TOOLS_ENV];
+  const tools: Array<{ name: string; exposure?: string }> = [{ name: "codemode", exposure: "codemode" }];
+  const handlers = new Map<string, (event: any, ctx: any) => unknown>();
+  const statuses: string[] = [];
+  const aborts: number[] = [];
+  const ctx = { ui: { setStatus: (_key: string, text: string) => statuses.push(text) }, abort: () => aborts.push(1) };
+  try {
+    process.env[TOOLS_ENV] = JSON.stringify(["codemode", "mcp__docs__search"]);
+    subagentGuard({
+      getAllTools: () => tools,
+      getActiveTools: () => [],
+      on: (event: string, handler: any) => { handlers.set(event, handler); return () => {}; },
+    } as any);
+    handlers.get("session_start")!({}, ctx);
+    expect(statuses.at(-1)).toBe("ready");
+    handlers.get("before_agent_start")!({}, ctx);
+    expect(aborts).toEqual([1]);
+    expect(statuses.at(-1)).toBe("Missing child tools: mcp__docs__search");
+    tools.push({ name: "mcp__docs__search", exposure: "direct" });
+    handlers.get("before_agent_start")!({}, ctx);
+    expect(statuses.at(-1)).toBe("ready");
+  } finally {
+    if (saved === undefined) delete process.env[TOOLS_ENV];
+    else process.env[TOOLS_ENV] = saved;
+  }
+});
+
+test("guard reports missing configured tools at startup instead of deferring them", () => {
+  const saved = process.env[TOOLS_ENV];
+  const statuses: string[] = [];
+  const handlers = new Map<string, (event: any, ctx: any) => unknown>();
+  try {
+    process.env[TOOLS_ENV] = JSON.stringify(["parent_only", "mcp__docs__search"]);
+    subagentGuard({
+      getAllTools: () => [{ name: "mcp__docs__search", exposure: "hidden" }],
+      getActiveTools: () => [],
+      on: (event: string, handler: any) => { handlers.set(event, handler); return () => {}; },
+    } as any);
+    handlers.get("session_start")!({}, { ui: { setStatus: (_key: string, text: string) => statuses.push(text) } });
+    expect(statuses.at(-1)).toBe("Missing child tools: parent_only");
+  } finally {
+    if (saved === undefined) delete process.env[TOOLS_ENV];
+    else process.env[TOOLS_ENV] = saved;
+  }
 });
 
 test("guard blocks tools outside the requested allowlist", () => {
