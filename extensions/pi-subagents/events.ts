@@ -154,7 +154,9 @@ export class ChildEvents {
             this.provider = meta.provider;
             this.model = meta.model;
           }
-          this.stopReason = message.stopReason;
+          // Pi executes tool calls by content, even when a provider reports "stop".
+          this.stopReason = message.stopReason === "stop" && Array.isArray(message.content) &&
+            message.content.some(block => block?.type === "toolCall") ? "toolUse" : message.stopReason;
           this.errorMessage = boundedError(message.errorMessage);
           this.messageText = textFromMessage(message);
           this.usage.turns++;

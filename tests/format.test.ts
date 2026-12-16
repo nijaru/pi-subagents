@@ -134,9 +134,9 @@ test("a failed follow-up keeps completed answers without claiming success", () =
   expect(events.finish({ kind: "settled" }, "")).toMatchObject({ status: "incomplete", output: "FIRST\n\nPARTIAL" });
 });
 
-test("completed answers exclude tool-use narration", () => {
+test.each(["toolUse", "stop"])("completed answers exclude tool-use narration (%s)", (stopReason) => {
   const events = new ChildEvents();
-  events.accept({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "NARRATION" }, { type: "toolCall", id: "c", name: "read", arguments: {} }], stopReason: "toolUse" } } as any);
+  events.accept({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "NARRATION" }, { type: "toolCall", id: "c", name: "read", arguments: {} }], stopReason } } as any);
   events.accept({ type: "tool_execution_start", toolName: "read" } as any);
   expect(events.activity).toBe("tool");
   events.accept({ type: "tool_execution_end", toolName: "read" } as any);
