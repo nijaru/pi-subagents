@@ -1,6 +1,6 @@
 {
   "name": "@nijaru/pi-subagents",
-  "version": "0.0.29",
+  "version": "0.0.30",
   "type": "module",
   "description": "Task-first child delegation for Pi over the public RPC protocol, with blocking and background completion, steering, and resumable sessions.",
   "keywords": [
