@@ -69,7 +69,11 @@ export class ChildRpc {
   get diagnostics(): string { return this.stderr; }
 
   /** Waits until the command settles, the optional internal timeout expires, or the child execution ends. */
-  request<T extends RpcCommand["type"]>(command: Extract<RpcCommand, { type: T }>, signal?: AbortSignal, timeoutMs?: number): Promise<Success<T>> {
+  request<T extends RpcCommand["type"]>(
+    command: Extract<RpcCommand, { type: T }>,
+    options: { signal?: AbortSignal; timeoutMs?: number; onSuccess?: (response: Success<T>) => void } = {},
+  ): Promise<Success<T>> {
+    const { signal, timeoutMs, onSuccess } = options;
     if (signal?.aborted) return Promise.reject(new RpcCommandError("RPC command cancelled before sending; child continues.", "not_sent"));
     if (this.closed) return Promise.reject(new RpcCommandError("Child execution ended before sending.", "not_sent"));
     if (this.pending.size >= MAX_RPC_PENDING) return Promise.reject(new RpcCommandError("Too many outstanding child RPC commands; command was not sent.", "not_sent"));
@@ -84,7 +88,12 @@ export class ChildRpc {
       // Register before writing: a fast response must never miss its waiter.
       this.pending.set(id, {
         command: command.type,
-        resolve: (response) => { finish(); resolve(response as Success<T>); },
+        resolve: (response) => {
+          finish();
+          resolve(response as Success<T>);
+          // Apply protocol transitions before decoding later events in this chunk.
+          onSuccess?.(response as Success<T>);
+        },
         reject: (error) => { finish(); reject(error); },
       });
       signal?.addEventListener("abort", abort, { once: true });

@@ -39,6 +39,6 @@ Resume the latest `resumable` handle only. The new run blocks unless `background
 
 ## Recovery
 
-- `completed` requires a final answer. `incomplete` means output limit. For `failed` or `cancelled`, inspect the error and partial output. Reconcile side effects before retrying. Read `outputFile` if the 40 KiB preview isn't enough.
-- A parent abort, final failure or tree navigation suppresses pending delivery without stopping children. Inspect by handle. Quit, reload or session replacement cancels live work and drops handles. Only the latest 32 finished runs are retained.
+- `completed` requires Pi to start the submitted prompt and settle the run with a final answer. `incomplete` means output limit. For `failed` or `cancelled`, inspect the error and partial output. Reconcile side effects before retrying. Read `outputFile` if the 40 KiB preview isn't enough.
+- A parent abort, final failure or tree navigation suppresses pending delivery without stopping children. Inspect by handle. Quit, reload or session replacement cancels live work and drops handles. Accumulated usage can still reach the parent ledger. Only the latest 32 finished runs are retained.
 - There's no execution deadline. Stop a stuck child explicitly. If cleanup was unconfirmed, check for surviving work before starting over. A user can inspect a report without a model turn via `/subagents sa-42`.

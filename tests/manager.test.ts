@@ -77,6 +77,24 @@ test("background completion calls the notification hook once", async () => {
   });
 });
 
+test("only settlement after prompt acceptance counts, even within one RPC chunk", async () => {
+  await withManager(async ({ start }) => {
+    for (const scenario of ["OK", "UNRELATED"]) {
+      const result = await start(`SCENARIO_BATCH ${scenario}`).done;
+      expect(result).toMatchObject({ status: "completed", output: "ANSWER", usage: { turns: 1 } });
+    }
+    for (const [scenario, error] of [
+      ["HANDLED", "did not start"], ["QUEUED", "did not start"],
+      ["REJECT", "preflight rejected"], ["NO_ACK", "stdout closed"],
+    ] as const) {
+      const result = await start(`SCENARIO_BATCH ${scenario}`).done;
+      expect(result.status).toBe("failed");
+      expect(result.error).toContain(error);
+      expect(result.output).not.toContain("ANSWER");
+    }
+  });
+});
+
 test("failure, incomplete, cancellation, EOF, exit, and malformed output are preserved truthfully", async () => {
   await withManager(async ({ manager, start }) => {
     const run = async (prompt: string) => (await start(prompt).done);

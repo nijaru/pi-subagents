@@ -27,7 +27,7 @@ function toolResult(results: ChildResult[], text: string, isError = results.some
 
 function recordUsage(pi: ExtensionAPI, result: ChildResult): void {
   if (!("appendUsage" in pi) || typeof pi.appendUsage !== "function") return;
-  if (!result.usage || result.usage.turns < 1 || !result.model) return;
+  if (!result.usage || !result.model) return;
   const separator = result.model.indexOf("/");
   if (separator < 1) return;
   const { turns: _turns, ...usage } = result.usage;

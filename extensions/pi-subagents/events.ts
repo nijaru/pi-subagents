@@ -29,7 +29,8 @@ export class ChildEvents {
   private priorAnswers = "";
   private stopReason?: StopReason;
   private errorMessage?: string;
-  private usage = emptyUsage();
+  private accumulated?: UsageSummary;
+  private get usage(): UsageSummary { return this.accumulated ??= emptyUsage(); }
   private tools = new Map<string, number>();
   private _activity?: ChildActivity;
   private closed = false;
@@ -37,7 +38,7 @@ export class ChildEvents {
   get activity(): ChildActivity | undefined { return this._activity; }
   get currentTool(): string | undefined { return this.tools.size ? [...this.tools.keys()].at(-1) : undefined; }
   get usageSnapshot(): UsageSummary | undefined {
-    return this.usage.turns ? structuredClone(this.usage) : undefined;
+    return this.accumulated && structuredClone(this.accumulated);
   }
   get messageModel(): string | undefined { return this.provider && this.model ? `${this.provider}/${this.model}` : undefined; }
 
@@ -99,7 +100,7 @@ export class ChildEvents {
   accept(event: ChildEvent): boolean {
     if (this.closed) return false;
     const { activity, currentTool } = this;
-    const turns = this.usage.turns;
+    const turns = this.accumulated?.turns;
     switch (event.type) {
       case "turn_start": this.note("model"); break;
       case "message_start":
@@ -201,7 +202,7 @@ export class ChildEvents {
       default: return false;
     }
     // Pi needs state transitions, not a progress message for every token.
-    return activity !== this.activity || currentTool !== this.currentTool || turns !== this.usage.turns;
+    return activity !== this.activity || currentTool !== this.currentTool || turns !== this.accumulated?.turns;
   }
 
   private visible(): string {
@@ -276,7 +277,7 @@ export class ChildEvents {
       status,
       output,
       ...(error ? { error } : {}),
-      ...(this.usage.turns > 0 ? { usage: structuredClone(this.usage) } : {}),
+      ...(this.accumulated ? { usage: this.usageSnapshot } : {}),
     };
   }
 }

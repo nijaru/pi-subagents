@@ -137,6 +137,32 @@ function runScenario() {
 
 function startPrompt(command) {
   message = command.message ?? "";
+  if (message.includes("SCENARIO_BATCH")) {
+    const response = { type: "response", id: command.id, command: "prompt", success: true, data: { disposition: "started" } };
+    const answer = { type: "message_end", message: assistant("ANSWER") };
+    const settled = { type: "agent_settled", aborted: false };
+    let records = [response, answer, settled];
+    if (message.includes("REJECT")) {
+      records = [answer, settled, { ...response, success: false, error: "preflight rejected" }];
+    } else if (message.includes("HANDLED")) {
+      response.data.disposition = "handled";
+    } else if (message.includes("QUEUED")) {
+      response.data.disposition = "queued";
+    } else if (message.includes("UNRELATED")) {
+      records.unshift({ type: "message_end", message: assistant("UNRELATED") }, settled);
+    } else if (message.includes("NO_ACK")) {
+      records.shift();
+    }
+    process.stdout.write(records.map(record => JSON.stringify(record)).join("\n") + "\n");
+    if (message.includes("NO_ACK")) process.stdout.end();
+    return;
+  }
+  if (message.includes("SCENARIO_ACCOUNT")) {
+    send({ type: "entry_appended", entry: { type: "usage", usage: toolUsage } });
+    respond(command.id, "prompt", { disposition: "started" });
+    send({ type: "tool_execution_start", toolName: "read" });
+    return;
+  }
   if (message.includes("SCENARIO_PREFLIGHT")) {
     fs.writeFileSync("preflight", "");
     return;

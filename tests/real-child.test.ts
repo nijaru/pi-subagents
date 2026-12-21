@@ -45,6 +45,24 @@ test("configured real Pi child loads extensions and allows requested custom tool
   }
 }, 30_000);
 
+test("real Pi input handler can consume the prompt without starting a run", async () => {
+  using fixture = realRpcFixture();
+  await Bun.write(path.join(fixture.dir, "extensions/consume.ts"), `export default pi => {
+    pi.on("input", () => ({ action: "handled" }));
+  };`);
+  const manager = new SubagentManager();
+  try {
+    const result = await manager.start({
+      prompt: "inspect", background: false, cwd: fixture.dir, tools: ["read"], fullConfig: true, model: "fixture/model",
+    }).done;
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("did not start");
+    expect(fixture.requests).toHaveLength(0);
+  } finally {
+    await manager.close();
+  }
+}, 30_000);
+
 test("configured child fails before model work when a parent-only tool is missing", async () => {
   using fixture = realRpcFixture();
   const manager = new SubagentManager();

@@ -185,6 +185,29 @@ test("subagent resume blocks by default, preserving previous history and launch 
   }
 });
 
+test("shutdown records accumulated usage once without retaining or delivering background reports", async () => {
+  const h = extensionHarness();
+  try {
+    const run = h.tools.get("subagent");
+    for (const prompt of ["SCENARIO_STEER", "SCENARIO_ACCOUNT"]) {
+      await run.execute(prompt, { prompt, background: true }, undefined, undefined, h.ctx);
+    }
+    const list = async () => (await h.tools.get("subagent_control").execute("list", { action: "status" })).details.results;
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const rows = await list();
+      if (rows.some((r: any) => r.usage?.turns) && rows.some((r: any) => r.currentTool)) break;
+      await Bun.sleep(10);
+    }
+    await h.handlers.get("session_shutdown")!();
+    expect(h.usages.map(r => r.usage.input).sort()).toEqual([3, 4]);
+    expect(await list()).toEqual([]);
+    expect(h.sent).toEqual([]);
+  } finally {
+    await h.close();
+  }
+});
+
 test("background completion is delivered as a follow-up message and recorded as usage", async () => {
   const h = extensionHarness();
   try {

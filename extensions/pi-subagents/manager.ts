@@ -74,6 +74,9 @@ export class SubagentManager {
           this.pending.set(handle, result);
           this.scheduleIdleDelivery();
         }
+      }
+      // Shutdown suppresses reports, not the cost of work already performed.
+      if (result.usage) {
         try { this.hooks.onUsage?.(result); } catch { /* Usage is best effort. */ }
       }
       return structuredClone(result);

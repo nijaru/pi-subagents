@@ -78,7 +78,7 @@ export class ChildRun {
       await once(this.readiness, "ready", { signal });
     }
     if (this.phase !== "running" || !this.rpc) throw new Error("Child is no longer running.");
-    const response = await this.rpc.request({ type: "steer", message: `Steering instruction:\n\n${message}` }, signal);
+    const response = await this.rpc.request({ type: "steer", message: `Steering instruction:\n\n${message}` }, { signal });
     if (response.data?.disposition !== "queued") throw new Error("Child handled steering without queuing it.");
   }
 
@@ -112,13 +112,14 @@ export class ChildRun {
         this.rpc?.diagnostic(`\nChild extension error (${event.event ?? "unknown"}): ${event.error ?? "unknown"}`);
         return;
       case "agent_settled":
-        // Extensions may run model work during startup; only our submitted task settles here.
-        if (this.phase === "starting") return;
+        if (this.phase !== "running") return;
         this.end(event.aborted ? { kind: "cancelled", message: "Child aborted." } : { kind: "settled" });
         return;
     }
-    // Startup extension work precedes our prompt and is not task output.
+    // Pi can compact or append usage during preflight, but only starts the
+    // requested assistant run after emitting the correlated "started" response.
     if (this.phase === "starting") return;
+    if (this.phase === "submitting" && event.type !== "entry_appended" && event.type !== "compaction_end") return;
     if (this.events.accept(event)) this.progress();
   }
 
@@ -143,7 +144,9 @@ export class ChildRun {
       // Buffered terminal events outrank an unexpected-exit diagnosis.
       void drain(rpc).then(() => this.fail(new Error(`Child RPC exited before completion (code=${code ?? "null"} signal=${signal ?? "null"}).`)));
     });
-    const stateResponse = await rpc.request({ type: "get_state" }, undefined, this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
+    const stateResponse = await rpc.request({ type: "get_state" }, {
+      timeoutMs: this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS,
+    });
     if (this.phase !== "starting") return;
     if (invocation.configured && this.guardStatus !== "ready") {
       throw new Error(this.guardStatus
@@ -162,11 +165,16 @@ export class ChildRun {
     this.effectiveModel = model;
     this.effectiveThinking = (state.thinkingLevel as ChildTask["thinking"]) ?? this.task.thinking;
     this.phase = "submitting";
-    const response = await rpc.request({ type: "prompt", message: `Task:\n\n${this.task.prompt}` });
-    if (this.phase !== "submitting") return;
-    if (response.data?.disposition !== "started") throw new Error("Child did not start the submitted task.");
-    this.phase = "running";
-    this.readiness.dispatchEvent(new Event("ready"));
+    await rpc.request({ type: "prompt", message: `Task:\n\n${this.task.prompt}` }, {
+      onSuccess: (response) => {
+        if (response.data?.disposition !== "started") {
+          this.fail(new Error("Child did not start the submitted task."));
+          return;
+        }
+        this.phase = "running";
+        this.readiness.dispatchEvent(new Event("ready"));
+      },
+    });
   }
 
   private async execute(): Promise<ChildResult> {
