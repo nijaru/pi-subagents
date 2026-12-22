@@ -133,7 +133,9 @@ export function reportText(result: ChildResult): string {
     if (result.output) lines.push(result.output);
   } else {
     lines.push(result.output || "(no output)");
-    if (result.error) lines.push(`Warning: ${result.error}`);
+    // Successful lean runs can lack unrelated provider extensions. Keep raw stderr in details.
+    const warning = result.error?.split(/\r?\n/).filter(line => !/^Warning: No models match pattern "[^"]+"$/.test(line)).join("\n").trim();
+    if (warning) lines.push(warning.startsWith("Warning:") ? warning : `Warning: ${warning}`);
   }
   if (result.sessionFile) {
     lines.push(`Session: ${result.sessionFile}`);

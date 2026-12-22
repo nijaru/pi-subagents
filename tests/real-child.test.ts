@@ -4,6 +4,24 @@ import * as path from "node:path";
 import { SubagentManager } from "../extensions/pi-subagents/manager.ts";
 import { realRpcFixture } from "./fixtures/real-rpc.ts";
 
+test("only lean children suggest loading provider extensions on missing models", async () => {
+  using fixture = realRpcFixture();
+  const manager = new SubagentManager();
+  try {
+    for (const fullConfig of [false, true]) {
+      const result = await manager.start({
+        prompt: "inspect", background: false, cwd: fixture.dir, tools: ["read"], fullConfig, model: "missing-fixture/absent",
+      }).done;
+      expect(result.status).toBe("failed");
+      expect(result.error).toContain("not found");
+      expect(result.error?.includes("fullConfig: true")).toBe(!fullConfig);
+    }
+    expect(fixture.requests).toHaveLength(0);
+  } finally {
+    await manager.close();
+  }
+}, 30_000);
+
 test("configured real Pi child loads extensions and allows requested custom tools", async () => {
   using fixture = realRpcFixture((body) => {
     const messages = body.messages as any[];

@@ -10,6 +10,15 @@ const baseResult = (patch: Partial<ChildResult> = {}): ChildResult => ({
   id: "sa-1", status: "completed", output: "ANSWER", startedAt: 1000, finishedAt: 2000, ...patch,
 });
 
+test("hide only model-pattern warnings on success; retain diagnostics on failure", () => {
+  const pattern = 'Warning: No models match pattern "other/model"';
+  const result = baseResult({ error: pattern });
+  expect(reportText(result)).not.toContain("Warning:");
+  expect(result.error).toBe(pattern);
+  expect(reportText(baseResult({ error: pattern + "\nWarning: disk full" }))).toEndWith("ANSWER\nWarning: disk full");
+  expect(reportText(baseResult({ status: "failed", error: pattern }))).toContain(pattern);
+});
+
 test("UTF-8 helpers never split code points", () => {
   expect(utf8Prefix("界🙂abc", 4)).toBe("界");
   expect(utf8Prefix("界🙂abc", 5)).toBe("界");

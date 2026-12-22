@@ -20,12 +20,12 @@ export const SubagentParamsSchema = Type.Object({
     description: "Omit for the parent's active read-only built-ins (often just read). An explicit list is exact: up to 64 active or callable parent tools, no delegation. [] is reasoning-only.",
   })),
   model: Type.Optional(Type.String({ description: "Exact provider/model-id; omitted inherits the parent model." })),
-  thinking: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string", description: "Reasoning effort. Omitted inherits parent effort for the same model; another model uses its own default." })),
+  thinking: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string", description: "Levels vary by model. Omit unless known: same model inherits parent effort, others use their default." })),
   cwd: Type.Optional(Type.String({ description: "Working directory, absolute or relative to the parent cwd. Concurrent writers need separate worktrees." })),
   persist: Type.Optional(Type.Boolean({ description: "Save this conversation so it can be resumed by handle. Default false; may store sensitive data." })),
-  resume: Type.Optional(Type.String({ description: "Continue the latest finished run of a saved conversation by handle, never a file path. Inherits settings except one-shot project approval." })),
+  resume: Type.Optional(Type.String({ description: "Latest saved run handle (sa-N). Stays saved. Send only resume and prompt, optionally label, background or trustProject." })),
   trustProject: Type.Optional(Type.Boolean({ description: "Pass one-shot --approve so child project resources load. Parent trust is not inherited." })),
-  fullConfig: Type.Optional(Type.Boolean({ description: "Load normal Pi extensions and MCP for a read-only or reasoning-only child." })),
+  fullConfig: Type.Optional(Type.Boolean({ description: "Load extensions and MCP for read-only or reasoning-only work. Required for extension-provided models." })),
 }, { additionalProperties: false });
 
 export const ControlParamsSchema = Type.Object({
@@ -82,7 +82,7 @@ export function resolveLaunch(params: SubagentParams, active: string[], ctx: Ext
     if (known) {
       const levels = getSupportedThinkingLevels(known);
       if (!levels.includes(params.thinking)) {
-        throw new Error(`Child model ${model} does not support thinking ${params.thinking}; supported: ${levels.join(", ")}.`);
+        throw new Error(`Child model ${model} does not support thinking ${params.thinking}; omit thinking or choose: ${levels.join(", ")}.`);
       }
     }
   }
@@ -115,8 +115,10 @@ export function validateSubagent(params: SubagentParams): void {
   }
   if (params.resume !== undefined) {
     if (!/^sa-\d+$/.test(params.resume.trim())) throw new Error("resume requires a run handle (sa-N), not a session path.");
-    for (const key of ["tools", "model", "thinking", "cwd", "persist", "fullConfig"] as const) {
-      if (params[key] !== undefined) throw new Error(`resume inherits the saved configuration; omit ${key}.`);
+    const overrides = (["tools", "model", "thinking", "cwd", "persist", "fullConfig"] as const)
+      .filter(key => params[key] !== undefined);
+    if (overrides.length) {
+      throw new Error(`resume inherits the saved configuration; omit ${overrides.join(", ")}. Use {resume, prompt}.`);
     }
   }
   stringLimit(params.cwd, "cwd", 4096);

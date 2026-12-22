@@ -46,6 +46,8 @@ test("resume accepts a saved handle, not paths or launch overrides", () => {
   validateSubagent({ prompt: "continue", resume: "sa-1", background: true, label: "follow-up" });
   expect(() => validateSubagent({ prompt: "continue", resume: "/tmp/session.jsonl" })).toThrow("handle");
   expect(() => validateSubagent({ prompt: "continue", resume: "sa-1", tools: [] })).toThrow("omit tools");
+  expect(() => validateSubagent({ prompt: "continue", resume: "sa-1", model: "p/m", tools: [], persist: false, fullConfig: true }))
+    .toThrow("omit tools, model, persist, fullConfig. Use {resume, prompt}");
   expect(Check(ControlParamsSchema, { action: "send", id: "sa-1", message: "x" })).toBe(false);
 });
 

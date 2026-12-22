@@ -6,6 +6,7 @@ import { ChildEvents, type ChildEnd } from "./events.ts";
 import { boundedError, finalizeOutput } from "./format.ts";
 import { GUARD_MISSING, GUARD_STATUS, STARTUP_TIMEOUT_MS } from "./limits.ts";
 import { childEnvironment, getRpcInvocation } from "./launch.ts";
+import { childProfile } from "./params.ts";
 import { ChildRpc, type ChildEvent } from "./rpc.ts";
 import type { ChildResult, ChildTask } from "./types.ts";
 
@@ -192,7 +193,11 @@ export class ChildRun {
     const errorText = guardFailure && (outcome.status === "cancelled" || !outcome.error?.includes(guardFailure))
       ? guardFailure
       : outcome.error;
-    const error = [errorText, cleanupWarning].filter(Boolean).join("\n");
+    const hint = status === "failed" && !this.effectiveModel && errorText &&
+      /Error: Model "[^"]+" not found\./.test(errorText) && !childProfile(this.task.tools, this.task.fullConfig, this.task.trustProject).configured
+      ? "Read-only children skip extensions. For an extension-provided model, start a new run with fullConfig: true."
+      : undefined;
+    const error = [errorText, hint, cleanupWarning].filter(Boolean).join("\n");
     const sessionFile = this.sessionFile;
     return {
       ...this.metadata(), status, finishedAt: Date.now(),

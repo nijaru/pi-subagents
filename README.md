@@ -59,12 +59,12 @@ The new run inherits the workspace, tools, model, effort and configuration. You 
 | `label` | Display name, up to 80 characters on one line. Use handles for control. |
 | `background` | Return a handle immediately instead of the report. Default `false`. |
 | `persist` | Save the conversation for follow-ups. Default `false`. |
-| `resume` | Latest finished handle of a saved conversation, never a session path. |
+| `resume` | Latest finished handle of a saved conversation. It stays saved; pass only `resume`, `prompt` and optionally `label`, `background`, `trustProject`. |
 | `tools` | Omit for the active subset of `read`, `grep`, `find`, `ls` (normally just `read`). An explicit list is exact: up to 64 tools, each active or callable in the parent. Unavailable names fail before launch. Use `[]` for reasoning only. |
 | `cwd` | Absolute path or relative to the parent's working directory. |
 | `model` | Exact `provider/model-id`. Defaults to the parent's model. |
 | `thinking` | Defaults to the parent's effort for the same model, otherwise the new model's Pi default. |
-| `fullConfig` | Load normal Pi extensions and MCP even for read-only or reasoning-only work. |
+| `fullConfig` | Load normal Pi extensions and MCP even for read-only or reasoning-only work. Use this for extension-provided models. |
 | `trustProject` | Pass one-shot `--approve` to load project resources. Parent trust isn't inherited. |
 
 ## Execution and recovery
