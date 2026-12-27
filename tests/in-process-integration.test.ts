@@ -13,7 +13,7 @@ interface RequestBody {
   tools?: { function: { name: string } }[];
 }
 
-function fixture(hold = false) {
+function fixture(mode: "hold" | "reply" | "length" | "invalid" | "text" = "text") {
   const requests: RequestBody[] = [];
   const received = Promise.withResolvers<void>();
   const disconnected = Promise.withResolvers<void>();
@@ -23,7 +23,7 @@ function fixture(hold = false) {
       if (new URL(request.url).pathname !== "/v1/chat/completions") return new Response(null, { status: 404 });
       requests.push(await request.json() as RequestBody);
       received.resolve();
-      if (hold) {
+      if (mode === "hold") {
         request.signal.addEventListener("abort", () => disconnected.resolve(), { once: true });
         await disconnected.promise;
       }
@@ -32,7 +32,13 @@ function fixture(hold = false) {
         choices: [{ index: 0, delta, finish_reason }],
         usage: finish_reason ? { prompt_tokens: 17, completion_tokens: 4, total_tokens: 21 } : undefined,
       })}\n\n`;
-      return new Response(chunk({ role: "assistant", content: `Reply ${requests.length}` }, null) + chunk({}, "stop") + "data: [DONE]\n\n", {
+      const structured = mode === "reply" || mode === "length" || mode === "invalid";
+      const call = structured && requests.length === 1;
+      const delta = call ? { tool_calls: [{ index: 0, id: "call_reply", type: "function",
+        function: { name: "reply", arguments: mode === "invalid" ? "{}" : '{"ok":true}' } }] }
+        : { content: structured && requests.length === 2 ? "" : `Reply ${requests.length}` };
+      const finish = call ? "tool_calls" : mode === "length" ? "length" : "stop";
+      return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, finish) + "data: [DONE]\n\n", {
         headers: { "Content-Type": "text/event-stream" },
       });
     },
@@ -81,6 +87,32 @@ test("fresh SDK session completes with read defaults and no parent history", asy
   expect(h.requests[0]!.tools?.map(t => t.function.name).sort()).toEqual(["find", "grep", "ls", "read"]);
 });
 
+const structuredTask = { prompt: "check", tools: [], schema: {
+  type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"],
+} };
+
+test("reply alone completes a structured run with empty final text and is not inherited", async () => {
+  await using h = fixture("reply");
+  const result = await h.start(structuredTask).done;
+  expect(h.requests[0]!.tools?.map(t => t.function.name)).toEqual(["reply"]);
+  expect(result).toMatchObject({ status: "completed", output: '{\n  "ok": true\n}' });
+  expect(result.error).toBeUndefined();
+  expect(await h.start({ resume: result.id, prompt: "continue" }).done).toMatchObject({ status: "completed", output: "Reply 3" });
+  expect(h.requests[2]!.tools ?? []).toEqual([]);
+});
+
+test.each(["text", "invalid"] as const)("schema fails without a validated reply (%s)", async mode => {
+  await using h = fixture(mode);
+  const result = await h.start(structuredTask).done;
+  expect(result).toMatchObject({ status: "failed", error: "Child finished without calling the required reply tool." });
+  if (mode === "text") expect(result.output).toBe("Reply 1");
+});
+
+test("a recorded reply does not mask an output limit", async () => {
+  await using h = fixture("length");
+  expect((await h.start(structuredTask).done).status).toBe("incomplete");
+});
+
 test("fork sends parent prompt, branch and a paired result for the outstanding delegation", async () => {
   await using h = fixture();
   const parent = h.ctx.sessionManager as SessionManager;
@@ -112,7 +144,7 @@ test("resume sends the previous exchange with the follow-up and honors a tool ov
 });
 
 test("aborting a blocking child interrupts the actual HTTP request", async () => {
-  await using h = fixture(true);
+  await using h = fixture("hold");
   const controller = new AbortController();
   const run = h.start({ prompt: "wait" }, controller.signal);
   await Promise.race([h.received, run.done.then(result => { throw new Error(result.error ?? result.status); })]);

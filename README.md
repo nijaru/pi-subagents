@@ -70,6 +70,7 @@ For human control, `/subagents` lists runs, `/subagents sa-42` shows one report,
 | `resume` | Continue the latest retained handle of a child conversation. Incompatible with `fork` and `cwd`. |
 | `background` | Return a handle immediately instead of the report. Default `false`. |
 | `tools` | Replace defaults with up to 64 distinct built-ins or active or callable parent tools. `[]` means reasoning only. Children cannot delegate. |
+| `schema` | JSON Schema with `type: "object"`, up to 16 KiB serialized as UTF-8. Adds `reply` even with `tools: []`. The report returns validated JSON as text; a missing reply fails the run. Supply `schema` again on resume. |
 | `cwd` | Existing directory, absolute or relative to the parent's working directory. |
 | `model` | Exact `provider/model-id`. Defaults to the parent model for fresh tasks and forks, or the previous child model on resume. |
 | `thinking` | Supported effort for the selected model. Inherits the previous effort on resume (same model) or the parent's for the same model, otherwise Pi's default for the new model. |

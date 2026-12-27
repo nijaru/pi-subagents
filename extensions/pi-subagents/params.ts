@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type, type Static } from "typebox";
-import { BUILTIN_READ_TOOLS, BUILTIN_TOOLS, MAX_LABEL_CHARS, MAX_PROMPT_BYTES, MAX_TOOLS } from "./limits.ts";
+import { BUILTIN_READ_TOOLS, BUILTIN_TOOLS, MAX_LABEL_CHARS, MAX_PROMPT_BYTES, MAX_SCHEMA_BYTES, MAX_TOOLS } from "./limits.ts";
 import { THINKING_LEVELS, type LaunchOptions } from "./types.ts";
 
 const delegationTools = new Set(["subagent", "subagent_control"]);
@@ -14,6 +14,9 @@ const delegationTools = new Set(["subagent", "subagent_control"]);
 // constraints. Runtime validation owns limits and command-specific rules.
 export const SubagentParamsSchema = Type.Object({
   prompt: Type.String({ description: "Self-contained task with evidence, scope, constraints, expected output, and checks; at most 100 KiB UTF-8." }),
+  schema: Type.Optional(Type.Record(Type.String(), Type.Unknown(), {
+    description: "JSON Schema object (type: 'object') for structured output. Gives the child a reply tool and returns its validated JSON.",
+  })),
   label: Type.Optional(Type.String({ description: "Short name for reports and the UI, at most 80 characters on one line." })),
   fork: Type.Optional(Type.Boolean({ description: "Start from the parent's current branch, system prompt and active tools instead of a fresh conversation." })),
   resume: Type.Optional(Type.String({ description: "Continue the latest retained handle (sa-N) in memory. Omit fork and cwd." })),
@@ -85,7 +88,7 @@ export function buildForkEntries(ctx: ExtensionToolContext): FileEntry[] {
 /** Resolve parent defaults once; resume never re-reads the parent's current settings. */
 export function resolveLaunch(params: SubagentParams, active: string[], ctx: ExtensionToolContext): LaunchOptions {
   validateSubagent(params);
-  const base = { prompt: params.prompt, label: params.label?.trim(), background: params.background === true };
+  const base = { prompt: params.prompt, schema: params.schema, label: params.label?.trim(), background: params.background === true };
   const parent = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
   const model = params.model?.trim() ?? (params.resume === undefined ? parent : undefined);
   if (params.thinking !== undefined && model) {
@@ -127,6 +130,17 @@ function byteLimit(value: string | undefined, name: string, maximum: number): vo
 export function validateSubagent(params: SubagentParams): void {
   if (!params.prompt.trim()) throw new Error("prompt must not be blank.");
   byteLimit(params.prompt, "prompt", MAX_PROMPT_BYTES);
+  const { schema } = params;
+  if (schema !== undefined) {
+    if (!schema || schema.type !== "object" || ![Object.prototype, null].includes(Object.getPrototypeOf(schema))) {
+      throw new Error("schema must be a plain JSON Schema object with type: 'object'.");
+    }
+    let json: string | undefined;
+    try { json = JSON.stringify(schema); } catch { /* Cyclic references or BigInt. */ }
+    if (json === undefined) throw new Error("schema must be JSON-serializable.");
+    byteLimit(json, "schema", MAX_SCHEMA_BYTES);
+    if (params.tools?.includes("reply")) throw new Error("schema supplies reply automatically; omit it from tools.");
+  }
   stringLimit(params.label, "label", MAX_LABEL_CHARS);
   if (params.label !== undefined) {
     if (!params.label.trim()) throw new Error("label must not be blank.");

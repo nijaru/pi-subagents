@@ -2,7 +2,7 @@
 import {
   createAgentSession, createCodemodeExtension, createExtensionRuntime, createMcpExtension, createToolSearchExtension,
   DefaultResourceLoader, getAgentDir, ModelRuntime, SettingsManager,
-  type AgentSession, type ExtensionFactory, type LoadExtensionsResult, type ModelRegistry, type ResourceLoader, type SessionManager,
+  type AgentSession, type ExtensionFactory, type LoadExtensionsResult, type ModelRegistry, type ResourceLoader, type SessionManager, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_TOOLS, isMcpTool, MAX_WORKSPACES, MCP_RESOURCE_TOOLS } from "./limits.ts";
 import type { ChildTask } from "./types.ts";
@@ -149,10 +149,26 @@ export class SubagentRuntime {
     const thinkingLevel = task.thinking ?? ((task.forked || task.resumedFrom) && model
       ? settingsManager.getModelThinkingLevel(model.provider, model.id) ?? settingsManager.getDefaultThinkingLevel() ?? "medium"
       : undefined);
+    const tools = [...task.tools];
+    let captured: { value: unknown } | undefined;
+    const replyTool: ToolDefinition | undefined = task.schema && {
+      name: "reply", label: "Reply",
+      description: "Submit the final structured JSON response matching the required schema.",
+      promptSnippet: "Submit the final structured JSON answer (required).",
+      promptGuidelines: ["Call reply once with valid JSON matching its schema when your answer is ready."],
+      parameters: task.schema as any,
+      constrainedSampling: { type: "json_schema", strict: "prefer" },
+      async execute(_id, params) {
+        captured = { value: params };
+        return { content: [{ type: "text", text: "Reply recorded." }], details: {} };
+      },
+    };
+    if (replyTool) tools.push(replyTool.name);
     const { session } = await createAgentSession({
       cwd: task.cwd, modelRuntime, model, thinkingLevel,
-      tools: task.tools.length ? [...task.tools] : undefined,
-      noTools: task.tools.length ? undefined : "all",
+      customTools: replyTool ? [replyTool] : undefined,
+      tools: tools.length ? tools : undefined,
+      noTools: tools.length ? undefined : "all",
       excludeTools, resourceLoader, sessionManager, settingsManager,
     });
     const loaded = resourceLoader.getExtensions();
@@ -166,10 +182,10 @@ export class SubagentRuntime {
         await awaitMcpTools(session, loaded, task);
         // Late codemode/deferred registrations are callable but aren't declared
         // automatically. Apply the explicit selection once discovery has settled.
-        session.setActiveToolsByName([...task.tools]);
+        session.setActiveToolsByName(tools);
       }
       const available = new Set([...session.getActiveToolNames(), ...session.getCallableToolNames()]);
-      const missing = task.tools.filter(name => !available.has(name));
+      const missing = tools.filter(name => !available.has(name));
       if (missing.length) throw new Error(`Child tools unavailable: ${missing.join(", ")}.`);
       if (!session.model) throw new Error("Child has no selected model. Specify provider/model-id or configure a default model in Pi.");
       const selected = `${session.model.provider}/${session.model.id}`;
@@ -179,7 +195,7 @@ export class SubagentRuntime {
       if (task.thinking !== undefined && session.thinkingLevel !== task.thinking) {
         throw new Error(`Child thinking ${session.thinkingLevel} does not match requested ${task.thinking}.`);
       }
-      return { session, shutdown, model: selected, thinking: session.thinkingLevel };
+      return { session, shutdown, model: selected, thinking: session.thinkingLevel, getReply: replyTool ? () => captured : undefined };
     } catch (error) {
       try { await shutdown?.(); } finally { await session.dispose(); }
       throw error;

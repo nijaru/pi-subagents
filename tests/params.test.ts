@@ -27,6 +27,21 @@ test("fresh and fork accept bounded tasks, not obsolete options", () => {
   expect(() => resolveCwd(process.cwd(), import.meta.path)).toThrow("not a directory");
 });
 
+test("schema is a bounded object schema and supplies reply on any launch", () => {
+  const schema = { type: "object", properties: { ok: { type: "boolean" } } };
+  for (const extra of [{}, { fork: true }, { resume }]) {
+    const params = { prompt, schema, tools: [], ...extra };
+    expect(Check(SubagentParamsSchema, params)).toBe(true);
+    expect(resolveLaunch(params, [], parentContext())).toMatchObject({ schema, tools: [] });
+  }
+  for (const invalid of [{}, { type: "array" }, Object.create(schema)]) {
+    expect(() => validateSubagent({ prompt, schema: invalid })).toThrow("object");
+  }
+  expect(() => validateSubagent({ prompt, schema: { ...schema, bad: 1n } })).toThrow("JSON-serializable");
+  expect(() => validateSubagent({ prompt, schema: { ...schema, title: "🙂".repeat(4096) } })).toThrow("16384 bytes");
+  expect(() => validateSubagent({ prompt, schema, tools: ["reply"] })).toThrow("reply");
+});
+
 test("resume accepts overrides but neither fork nor cwd", () => {
   const params = { prompt, resume, label: "next", model: "p/m", thinking: "low" as const, tools: [] };
   validateSubagent(params);

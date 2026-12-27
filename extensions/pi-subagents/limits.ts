@@ -3,6 +3,7 @@ export const MAX_CONCURRENCY = 4;
 export const MAX_WORKSPACES = 16;
 export const MAX_RETAINED = 32;
 export const MAX_PROMPT_BYTES = 100 * 1024;
+export const MAX_SCHEMA_BYTES = 16 * 1024;
 export const MAX_INLINE_OUTPUT_BYTES = 40 * 1024;
 export const MAX_ERROR_BYTES = 8 * 1024;
 export const MAX_LABEL_CHARS = 80;

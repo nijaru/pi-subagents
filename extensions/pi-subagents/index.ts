@@ -99,6 +99,7 @@ export default function (pi: ExtensionAPI) {
       "Delegate independent work with a concrete scope, evidence, constraints, and expected checks. Verify results yourself. Keep tightly coupled work local.",
       "For parallel work, emit up to four blocking calls in one turn. Give concurrent writers separate worktrees.",
       "Fresh children get read, grep, find and ls. Use fork=true to share the current branch, system prompt and active non-delegation tools. Set tools explicitly to replace defaults; [] means reasoning only.",
+      "For structured output, pass an object JSON Schema (up to 16 KiB) as schema on each run. The child gets reply automatically, even with tools: [].",
       "Use subagent_control with action=models to check available models and supported thinking levels.",
       "Use background=true only when you have other work and a live session. Do not poll or duplicate the work. Use blocking calls in print/JSON mode.",
       "Continue the latest retained handle in memory with subagent({resume, prompt}). You may override label, model, thinking and tools, but not cwd. Use steer for work in progress. Reconcile side effects before retrying.",

@@ -15,6 +15,8 @@ Delegate a deliverable the child can finish without checking back. State what it
 
 Explicit `tools` replace defaults. Use `[]` for reasoning only, or include `bash`, `powershell`, `edit` or `write` when needed. If a requested tool is missing in the child workspace, startup fails before the prompt. Children run in process and can't delegate. Tool lists aren't sandboxes. Check `subagent_control({action:"models"})` for model IDs and supported thinking levels.
 
+For validated JSON, pass `schema` with `type: "object"` (up to 16 KiB) on each run, including resumes. The child must call `reply`. It's added automatically even with `tools: []`; don't list it yourself.
+
 ## Coordinate and verify
 
 Need results together? Send up to four independent blocking calls in one message. Give concurrent writers separate worktrees via `cwd`, yourself included. Use `background: true` only in a live session with other work to do, never in print or JSON mode. Reports arrive automatically. Don't poll or duplicate work.

@@ -213,8 +213,8 @@ export class ChildEvents {
     return this.messageText;
   }
 
-  /** Finalize once; freezes partial text and usage. */
-  finish(end: ChildEnd): ChildOutcome {
+  /** A null reply was required but missing; undefined means a prose run. */
+  finish(end: ChildEnd, reply?: { value: unknown } | null): ChildOutcome {
     if (this.closed) throw new Error("Child outcome requested twice.");
     this.closed = true;
     const partial = this.visible();
@@ -242,15 +242,6 @@ export class ChildEvents {
       error = withCredentialHint(end.message);
     } else {
       switch (this.stopReason) {
-        case "stop":
-          output = finalMessage;
-          if (finalMessage.trim()) {
-            status = "completed";
-          } else {
-            status = "failed";
-            error = this.errorMessage || "Child produced no terminal assistant output; a final response is required.";
-          }
-          break;
         case "length":
           status = "incomplete";
           error = "Child reached the model output limit; response is incomplete.";
@@ -264,8 +255,16 @@ export class ChildEvents {
           error = this.errorMessage || "Child aborted.";
           break;
         default:
-          status = "failed";
-          error = this.errorMessage || "Child produced no terminal assistant output; a final response is required.";
+          if (reply) return { status: "completed", output: JSON.stringify(reply.value, null, 2), usage: this.usageSnapshot };
+          if (reply === null) {
+            status = "failed";
+            error = "Child finished without calling the required reply tool.";
+          } else if (this.stopReason === "stop" && finalMessage.trim()) {
+            status = "completed";
+          } else {
+            status = "failed";
+            error = this.errorMessage || "Child produced no terminal assistant output; a final response is required.";
+          }
       }
     }
     if (this.priorAnswers) output = output ? `${this.priorAnswers}\n\n${output}` : this.priorAnswers;

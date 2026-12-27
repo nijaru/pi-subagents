@@ -31,7 +31,7 @@ export class SubagentManager {
     if (this.active.size >= MAX_CONCURRENCY) throw new Error(`Too many active subagents (maximum ${MAX_CONCURRENCY}).`);
 
     const handle = `sa-${this.nextHandle++}`;
-    const { prompt, background, ...request } = options;
+    const { prompt, schema, background, ...request } = options;
     let sessionManager: SessionManager;
     let settings: ChildSettings;
     let task: ChildTask;
@@ -52,7 +52,7 @@ export class SubagentManager {
         thinking: request.thinking ?? (modelChanged ? undefined : prior.settings.thinking),
         tools: request.tools ? Object.freeze([...request.tools]) : prior.settings.tools,
       };
-      task = { ...settings, prompt, resumedFrom: request.resume };
+      task = { ...settings, prompt, schema, resumedFrom: request.resume };
       // Transfer the conversation before session creation or any progress callback.
       sessionManager = prior.sessionManager;
       delete prior.sessionManager;
@@ -62,7 +62,7 @@ export class SubagentManager {
       const { fork, forkEntries, ...config } = request;
       sessionManager = SessionManager.inMemory(config.cwd, undefined, forkEntries ? [...forkEntries] : undefined);
       settings = { ...config, tools: Object.freeze([...config.tools]) };
-      task = { ...settings, prompt, forked: fork };
+      task = { ...settings, prompt, schema, forked: fork };
     }
 
     const run = new ChildRun(Object.freeze(task), handle, sessionManager, {

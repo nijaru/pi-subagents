@@ -31,6 +31,7 @@ export interface ChildSettings {
 
 export interface ChildTask extends ChildSettings {
   readonly prompt: string;
+  readonly schema?: Record<string, unknown>;
   readonly forked?: boolean;
   readonly resumedFrom?: string;
   readonly forkEntries?: readonly FileEntry[];
@@ -38,6 +39,7 @@ export interface ChildTask extends ChildSettings {
 
 export type LaunchOptions = {
   readonly prompt: string;
+  readonly schema?: Record<string, unknown>;
   readonly background: boolean;
 } & (
   | (ChildSettings & { readonly fork?: boolean; readonly forkEntries?: readonly FileEntry[] })

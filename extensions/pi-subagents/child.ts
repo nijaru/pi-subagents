@@ -15,6 +15,7 @@ export interface AgentSessionLike {
 export interface SessionHandle {
   session: AgentSessionLike;
   shutdown?: () => Promise<void>;
+  getReply?: () => { value: unknown } | undefined;
   model?: string;
   thinking?: ChildTask["thinking"];
 }
@@ -140,6 +141,7 @@ export class ChildRun {
   private async execute(): Promise<ChildResult> {
     let unsubscribe: (() => void) | undefined;
     let shutdown: SessionHandle["shutdown"];
+    let reply: { value: unknown } | undefined;
     try {
       if (!this.end) this.progress();
       if (!this.end) {
@@ -153,6 +155,7 @@ export class ChildRun {
         if (!this.end) {
           await session.prompt(this.task.prompt);
           this.startedPrompt = true;
+          reply = handle.getReply?.();
         }
       }
     } catch (error) {
@@ -166,7 +169,7 @@ export class ChildRun {
       try { unsubscribe?.(); } catch (error) { this.fail(error); }
       try { await session?.dispose(); } catch (error) { this.fail(error); }
     }
-    const outcome = this.events.finish(this.end);
+    const outcome = this.events.finish(this.end, this.task.schema ? reply ?? null : undefined);
     return {
       ...this.metadata(), status: outcome.status, finishedAt: Date.now(),
       ...finalizeOutput(outcome.output, this.handle),
