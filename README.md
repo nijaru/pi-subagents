@@ -34,7 +34,7 @@ The call returns a handle such as `sa-42`. When the parent is busy, reports join
 
 ## Continue in memory
 
-Call `subagent` with **`resume`** and the latest finished handle marked `resumable`. No advance setup is needed.
+Call `subagent` with **`resume`** and the latest finished handle. No advance setup is needed.
 
 ```json
 {"resume":"sa-42","prompt":"Which of those exits can leave the connection open? Verify with a test.","tools":["read","bash"],"label":"verify exits"}
@@ -97,7 +97,7 @@ Pi loads TypeScript directly. Tests use deterministic session doubles and real S
 
 From 0.0.33 and earlier:
 
-- Remove the old session-saving, configuration-loading and project-approval flags. Children run in process and inherit parent trust. There are no child session files or path-based continuations. Use the latest `resumable` handle in the live parent.
+- Remove the old session-saving, configuration-loading and project-approval flags. Children run in process and inherit parent trust. There are no child session files or path-based continuations. Resume any retained handle in the live parent.
 - Fresh defaults now include all four read tools regardless of parent selection. Use `fork: true` for parent context and active non-delegation tools. Specify `tools` explicitly to replace either default.
 - Resume accepts label, model, thinking and tool overrides. Check `subagent_control` with `action: "models"` before switching models. Switching models without `thinking` uses the new model's default.
 - Parent interruption now cancels background work rather than just suppressing delivery.

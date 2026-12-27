@@ -63,7 +63,8 @@ test("report text renders completed, failed, running, and session states", () =>
   expect(reportText(baseResult({ status: "failed", output: "PARTIAL", error: "provider died" }))).toContain("Error: provider died");
   expect(reportText(baseResult({ status: "failed", output: "PARTIAL", error: "provider died" }))).toContain("Partial output:\nPARTIAL");
   expect(summaryLine(baseResult({ model: "p/m", thinking: "low", forked: true }))).toEndWith("p/m (low) · forked");
-  expect(reportText(baseResult({ resumedFrom: "sa-2", resumable: true }))).toContain("from sa-2 · resumable");
+  expect(reportText(baseResult({ resumedFrom: "sa-2", resumable: true }))).toContain("from sa-2");
+  expect(reportText(baseResult({ resumedFrom: "sa-2", resumable: true }))).not.toContain("resumable");
   expect(withCredentialHint("No API key")).toContain("Hint:");
 });
 

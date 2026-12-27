@@ -122,7 +122,7 @@ export function summaryLine(result: ChildResult): string {
     result.model && result.thinking ? `${result.model} (${result.thinking})` : result.model,
     result.forked && "forked",
     result.resumedFrom && `from ${result.resumedFrom}`,
-    result.continuedBy ? `continued as ${result.continuedBy}` : result.resumable && "resumable",
+    result.continuedBy && `continued as ${result.continuedBy}`,
   ].filter(Boolean).join(" · ");
   return `${result.id}${label} [${result.status}]${details ? ` · ${details}` : ""}`;
 }
