@@ -5,36 +5,20 @@ description: Use when delegating work to Pi subagents, coordinating parallel tas
 
 # Pi subagents
 
-Delegate a question or deliverable the child can finish without checking back. Keep work local if each step depends on your next decision.
+Delegate a deliverable the child can finish without checking back. State what it may change, the evidence you need and how to verify the result.
 
-## Set up the handoff
+## Choose the context
 
-Children can't see your conversation or delegate further. Give each child the relevant facts, where to look, what it may change, and the evidence you need back.
+- **Fresh:** `subagent({prompt:"Trace quoted newlines through src/parser.ts. Return a minimal failing input and the responsible lines. Don't edit."})`. Include relevant facts: the child doesn't see your conversation. Defaults to `read`, `grep`, `find`, `ls`.
+- **Fork:** Add `fork: true` when the evidence is already in your branch. The child inherits the branch, system prompt and active non-delegation tools, including write access if active.
+- **Continue:** `subagent({resume:"sa-42", prompt:"Check CRLF too."})`. Use the latest finished `resumable` handle, then use the new ID next time. Override `label`, `model`, `thinking` or `tools` as needed. Omit `fork` and `cwd`. History lives in memory only.
 
-```json
-{
-  "prompt": "Review src/parser.ts and test/parser.test.ts without editing. An import split a quoted CSV field at an embedded newline. Trace how the parser handles that newline. Return a minimal input, expected and predicted records, and the responsible file and line. If the parser handles it correctly, cite the evidence instead.",
-  "label": "CSV regression"
-}
-```
-
-- **Known files:** Name the paths and omit `tools`. The default is often just `read`.
-- **Discovery or tests:** Request available search tools or `tools: ["read", "bash"]` if shell access is appropriate. Explicit lists replace defaults.
-- **Implementation:** Include `edit` or `write` as needed. Isolate concurrent writers, yourself included, in separate worktrees. Set `cwd` to an existing worktree.
-- **Reasoning only:** Set `tools: []` and put all evidence in the prompt.
-
-Tool lists aren't sandboxes. Children inherit environment credentials. Extension-provided models may need `fullConfig: true` even for read-only work.
+Explicit `tools` replace defaults. Use `[]` for reasoning only, or include `bash`, `edit` or `write` when needed. Children run in process and can't delegate. Tool lists aren't sandboxes. Check `subagent_control({action:"models"})` for model IDs and supported thinking levels.
 
 ## Coordinate and verify
 
-Expect a follow-up? Set `persist: true` at launch. This saves prompts and tool results to disk.
+Need results together? Send up to four independent blocking calls in one message. Give concurrent writers separate worktrees via `cwd`, yourself included. Use `background: true` only in a live session with other work to do, never in print or JSON mode. Reports arrive automatically. Don't poll or duplicate work.
 
-Need the result next? Send up to four independent blocking calls in one message. Use `background: true` only in a live TUI or RPC session with other work to do. Reports arrive automatically. Don't poll or redo the task.
-
-Check the returned evidence or diff and verify the integrated result. `completed` means the child answered. `incomplete` means it hit the output limit. Read `outputFile` if the preview is insufficient.
-
-## Correct or continue
-
-- **Running:** Use `subagent_control` to `steer` a correction or `stop` a stuck run. Steering queues after the current response and tool batch.
-- **Saved and finished:** Continue with `subagent({resume:"sa-42", prompt:"Check CRLF too."})` using the latest resumable ID. Use the new ID next time. Resume inherits the saved configuration. Start fresh to change it.
-- **Missing or failed run:** Parent interruption can suppress delivery without stopping work. Use `subagent_control({action:"status"})` to recover IDs, then add `id` for one report. Check partial results and side effects before retrying. Cancellation doesn't undo edits.
+- **Running:** `subagent_control({action:"steer", id:"sa-42", message:"Include reconnects."})` queues a correction. Use `action:"stop"` with `id` to cancel and get the report.
+- **Missing report:** `subagent_control({action:"status"})` lists active and up to 32 finished runs. Add `id` for one report. Parent abort, final failure or tree navigation cancels background work and clears pending delivery.
+- **Verify:** `completed` means the child answered. Check its evidence or diff. Read `outputFile` if the 40 KiB preview is insufficient. For `incomplete` (output limit), `failed` or `cancelled`, inspect partial results and side effects before retrying. Cancellation doesn't undo edits.

@@ -1,228 +1,136 @@
-import { expect, test } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
+import { expect, spyOn, test } from "bun:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import register from "../extensions/pi-subagents/index.ts";
+import { SubagentRuntime } from "../extensions/pi-subagents/runtime.ts";
+import type { ChildResult } from "../extensions/pi-subagents/types.ts";
+import { FakeSession, parentContext } from "./fixtures/session.ts";
 
-const fakeCli = path.resolve(import.meta.dir, "fixtures/fake-child.mjs");
-
-function extensionHarness() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-index-"));
-  const saved = { ...process.env };
-  process.env.PI_SUBAGENT_CLI = fakeCli;
-  process.env.PI_SUBAGENT_SESSION_DIR = path.join(dir, "sessions");
-  delete process.env.PI_SUBAGENT_DEPTH;
-  delete process.env.FAKE_CHILD_STARTUP;
-  const tools = new Map<string, any>();
-  const commands = new Map<string, any>();
+type Result = { content: { text: string }[]; details: { results: ChildResult[] }; isError: boolean };
+function harness(hold = false) {
+  const session = new FakeSession(hold);
+  const create = spyOn(SubagentRuntime.prototype, "createSession").mockResolvedValue(
+    { session, model: "fixture/model", thinking: "off" } as unknown as Awaited<ReturnType<SubagentRuntime["createSession"]>>,
+  );
+  const dispose = spyOn(SubagentRuntime.prototype, "dispose");
   const handlers = new Map<string, (...args: any[]) => any>();
-  const sent: { message: any; options: any }[] = [];
-  const usages: any[] = [];
-  const pi = {
+  const tools = new Map<string, (...args: any[]) => Promise<Result>>();
+  const commands = new Map<string, (...args: any[]) => Promise<void>>();
+  const notices: string[] = [];
+  const ledger: any[] = [];
+  const recorded = Promise.withResolvers<void>();
+  const sent = Promise.withResolvers<unknown>();
+  const pi: Partial<ExtensionAPI> = {
     registerMessageRenderer() {},
-    on(event: string, callback: (...args: any[]) => any) { handlers.set(event, callback); },
-    registerTool(definition: any) { tools.set(definition.name, definition); },
-    registerCommand(name: string, command: any) { commands.set(name, command); },
-    getActiveTools() { return ["read", "grep", "find", "ls"]; },
-    appendUsage(record: any) { usages.push(record); },
-    sendMessage(message: any, options: any) { sent.push({ message, options }); },
+    on(name, handler) { handlers.set(name, handler); return () => handlers.delete(name); },
+    registerTool(tool) { tools.set(tool.name, tool.execute as (...args: any[]) => Promise<Result>); },
+    registerCommand(name, command) { commands.set(name, command.handler); },
+    getActiveTools: () => ["read", "subagent"],
+    appendUsage(record) { ledger.push(record); recorded.resolve(); },
+    sendMessage(message, options) { sent.resolve({ message, options }); },
   };
-  register(pi as any);
-  const ctx = {
-    cwd: dir,
-    tools: [],
-    model: { provider: "fixture", id: "model" },
-    thinkingLevel: "medium",
-    modelRegistry: { find() { return undefined; } },
+  register(pi as ExtensionAPI);
+  const ctx = parentContext();
+  const emit = (type: string, fields = {}) => handlers.get(type)!({ type, ...fields }, ctx);
+  const launch = (params = {}, mode = "tui", update?: (result: Result) => void) =>
+    tools.get("subagent")!("call", { prompt: "task", ...params }, undefined, update, { ...ctx, mode });
+  const control = (action: string, id?: string, message?: string) =>
+    tools.get("subagent_control")!("control", { action, id, message }, undefined, undefined, ctx);
+  const command = (args: string) => commands.get("subagents")!(args, { ui: { notify: (s: string) => notices.push(s) } });
+  return {
+    launch, control, command, notices, emit, session, create, dispose, ledger, recorded: recorded.promise, sent: sent.promise,
+    async [Symbol.asyncDispose]() {
+      try { if (!dispose.mock.calls.length) await emit("session_shutdown"); }
+      finally { create.mockRestore(); dispose.mockRestore(); }
+    },
   };
-  const close = async () => {
-    await handlers.get("session_shutdown")?.();
-    Object.assign(process.env, saved);
-    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
-    fs.rmSync(dir, { recursive: true, force: true });
-  };
-  return { dir, tools, commands, handlers, sent, usages, ctx, close };
 }
 
-test("blocking progress contains only running snapshots and cannot mutate the result", async () => {
-  const h = extensionHarness();
-  try {
-    const updates: any[] = [];
-    const result = await h.tools.get("subagent").execute("progress", { prompt: "SCENARIO_TOOLS" }, undefined, (update: any) => {
-      updates.push(update);
-      const child = update.details.results[0];
-      if (child.usage) child.usage.input = -1;
-      child.tools.length = 0;
-    }, h.ctx);
-    expect(updates.some((update) => update.content[0].text.includes("tool (read)"))).toBe(true);
-    expect(updates.some((update) => update.content[0].text.includes(" tok"))).toBe(true);
-    expect(updates.every((update) => update.details.results[0].status === "running")).toBe(true);
-    expect(JSON.stringify(updates)).not.toMatch(/SCENARIO_TOOLS|TOOL_NARRATION|SECRET_RESULT|FINAL_ANSWER/);
-    expect(result.details.results[0].usage.input).toBe(11);
-    expect(result.details.results[0].tools).toContain("read");
-    expect(result.details.results[0].output).toBe("FINAL_ANSWER");
-  } finally {
-    await h.close();
-  }
+test("blocking delegation reports content-free progress and appends usage once", async () => {
+  await using h = harness();
+  const updates: Result[] = [];
+  const result = await h.launch({ label: "review" }, "print", update => updates.push(update));
+  expect(result.details.results[0]).toMatchObject({ status: "completed", output: "Answer: task" });
+  expect(updates.length).toBeGreaterThan(0);
+  expect(updates.every(u => u.details.results[0]?.status === "running")).toBe(true);
+  expect(JSON.stringify(updates)).not.toContain("Answer:");
+  expect(h.ledger).toHaveLength(1);
+  expect(h.ledger[0]).toMatchObject({ kind: "subagent", provider: "fixture", model: "model", note: "review", usage: { totalTokens: 5 } });
+  expect(h.ledger[0].usage).not.toHaveProperty("turns");
+  expect(result).not.toHaveProperty("usage");
 });
 
-test("cancelling from initial progress prevents spawn and releases admission", async () => {
-  const h = extensionHarness();
-  try {
-    const controller = new AbortController();
-    const result = await h.tools.get("subagent").execute("cancel", { prompt: "SCENARIO_STALL" }, controller.signal,
-      () => controller.abort(), h.ctx);
-    expect(result.details.results[0].status).toBe("cancelled");
-    expect(fs.readdirSync(h.dir).filter((name) => name.startsWith(".fake-child-"))).toEqual([]);
-  } finally {
-    await h.close();
-  }
+test("print and json reject background before session creation", async () => {
+  await using h = harness();
+  for (const mode of ["print", "json"]) await expect(h.launch({ background: true }, mode)).rejects.toThrow("No child started");
+  expect(h.create).not.toHaveBeenCalled();
 });
 
-test("/subagents <id> inspects a retained report without another turn", async () => {
-  const h = extensionHarness();
-  try {
-    const result = await h.tools.get("subagent").execute("inspect", { prompt: "SCENARIO_OK \u001b[31mITEM\u001b[0m" }, undefined, undefined, h.ctx);
-    const id = result.details.results[0].id;
-    const messages: string[] = [];
-    const ui = { notify: (message: string) => messages.push(message) };
-    await h.commands.get("subagents").handler(id, { ui });
-    expect(messages[0]).toContain("SCENARIO_OK ITEM");
-    expect(messages[0]).not.toContain("\u001b");
-    await h.commands.get("subagents").handler(`stop ${id}`, { ui });
-    expect(messages[1]).toContain("SCENARIO_OK ITEM");
-    expect(h.sent).toEqual([]);
-    expect(h.usages).toHaveLength(1);
-  } finally {
-    await h.close();
-  }
+test("idle background sends a follow-up; status lists summaries or one full report", async () => {
+  await using h = harness();
+  const { id, status } = (await h.launch({ background: true })).details.results[0]!;
+  expect(status).toBe("running");
+  expect(await h.sent).toMatchObject({ message: { customType: "subagent-result" }, options: { triggerTurn: true, deliverAs: "followUp" } });
+  expect((await h.control("status")).details.results[0]?.output).toBeUndefined();
+  expect((await h.control("status", id)).details.results[0]?.output).toBe("Answer: task");
 });
 
-test("subagent rejects an already-aborted call before spawning", async () => {
-  const h = extensionHarness();
-  try {
-    const signal = AbortSignal.abort();
-    await expect(h.tools.get("subagent").execute("call-1", { prompt: "SCENARIO_OK" }, signal, undefined, h.ctx))
-      .rejects.toThrow("Subagent cancelled.");
-    const captures = fs.readdirSync(h.dir).filter((name) => name.startsWith(".fake-child-"));
-    expect(captures).toEqual([]);
-  } finally {
-    await h.close();
-  }
+test("models, steer and stop never launch a session", async () => {
+  await using h = harness(true);
+  expect((await h.control("models")).content[0]!.text).toContain("fixture/model (off)");
+  const { id } = (await h.launch({ background: true })).details.results[0]!;
+  await h.control("steer", id, "correction");
+  expect(h.session.corrections).toEqual(["correction"]);
+  expect((await h.control("stop", id)).details.results[0]?.status).toBe("cancelled");
+  expect(h.create).toHaveBeenCalledTimes(1);
 });
 
-for (const [boundary, event] of [
-  ["session_tree", {}], ["agent_settled", { aborted: true }],
-  ["agent_before_settle", { outcome: "error" }], ["turn_end", { outcome: "aborted" }],
-] as const) test(`${boundary} disarms pending background deliveries`, async () => {
-  const h = extensionHarness();
-  try {
-    const started = await h.tools.get("subagent").execute("call-1", { prompt: "SCENARIO_SLOW", background: true }, undefined, undefined, h.ctx);
-    const handle = started.details.results[0].id as string;
-    h.handlers.get(boundary)?.({ type: boundary, ...event }, {});
-    const deadline = Date.now() + 5_000;
-    while (!h.usages.length && Date.now() < deadline) await Bun.sleep(20);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(h.sent).toEqual([]);
-    const status = await h.tools.get("subagent_control").execute("call-2", { action: "status", id: handle }, undefined, undefined, h.ctx);
-    expect(status.details.results[0].status).toBe("completed");
-  } finally {
-    await h.close();
-  }
+test.each(["turn_end", "agent_before_settle"])("%s appends reports exactly once, preserving existing entries", async boundary => {
+  await using h = harness();
+  h.emit("agent_start");
+  await h.launch({ background: true });
+  await h.recorded;
+  const prior = { type: "custom_message", customType: "other" };
+  const event = { outcome: "completed", entries: [prior] };
+  expect(h.emit("turn_end", { ...event, outcome: "error" })).toBeUndefined();
+  const result = h.emit(boundary, event);
+  expect(result.continue).toBe(true);
+  expect(result.entries).toEqual([prior, expect.objectContaining({ customType: "subagent-result", content: expect.stringContaining("Answer: task") })]);
+  expect(h.emit(boundary, event)).toBeUndefined();
 });
 
-test("busy reports join the next successful Pi turn exactly once", async () => {
-  const h = extensionHarness();
-  try {
-    h.handlers.get("agent_start")!();
-    const start = (prompt: string) => h.tools.get("subagent").execute(prompt, { prompt, background: true }, undefined, undefined, h.ctx);
-    await Promise.all([start("one"), start("two")]);
-    const deadline = Date.now() + 4000;
-    while (h.usages.length < 2 && Date.now() < deadline) await Bun.sleep(10);
-    const turn = h.handlers.get("turn_end")!;
-    const existing = { type: "custom", customType: "other", data: {} };
-    const event = { type: "turn_end", outcome: "completed", entries: [existing], context: { canContinue: false } };
-    expect(turn({ ...event, outcome: "error" }, {})).toBeUndefined();
-    const result = turn(event, {});
-    expect(result.continue).toBe(true);
-    expect(result.entries[0]).toBe(existing);
-    expect(result.entries[1].details.results).toHaveLength(2);
-    expect(turn(event, {})).toBeUndefined();
-    h.handlers.get("agent_settled")!({ aborted: false });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(h.sent).toEqual([]);
-  } finally {
-    await h.close();
-  }
+test.each(["session_tree", "agent_settled", "turn_end", "agent_before_settle"])("%s interruption cancels background", async type => {
+  await using h = harness(true);
+  h.emit("agent_start");
+  await h.launch({ background: true });
+  await h.session.started.promise;
+  h.emit(type, { aborted: true, outcome: type === "agent_before_settle" ? "error" : "aborted" });
+  expect(h.session.aborted).toBe(true);
+  await h.recorded;
+  expect(h.emit("turn_end", { outcome: "completed", entries: [] })).toBeUndefined();
 });
 
-test("one-shot hosts reject background launches before spawn", async () => {
-  const h = extensionHarness();
-  try {
-    for (const mode of ["print", "json"]) {
-      await expect(h.tools.get("subagent").execute("single", { prompt: "check", background: true }, undefined, undefined, { ...h.ctx, mode }))
-        .rejects.toThrow("No child started");
-    }
-    expect(h.usages).toEqual([]);
-  } finally {
-    await h.close();
-  }
+test("shutdown joins child disposal, closes admission and disposes the runtime", async () => {
+  await using h = harness(true);
+  await h.launch({ background: true });
+  await h.session.started.promise;
+  await h.emit("session_shutdown");
+  expect(h.session.aborted && h.session.disposed).toBe(true);
+  expect(h.dispose).toHaveBeenCalledTimes(1);
+  expect(h.ledger).toHaveLength(1);
+  await expect(h.launch()).rejects.toThrow("closing");
 });
 
-test("subagent resume blocks by default, preserving previous history and launch settings", async () => {
-  const h = extensionHarness();
-  try {
-    const tool = h.tools.get("subagent");
-    const first = await tool.execute("a", { prompt: "FIRST", persist: true, tools: [] }, undefined, undefined, h.ctx);
-    const resume = first.details.results[0].id;
-    const next = await tool.execute("b", { prompt: "SECOND", resume }, undefined, undefined, { ...h.ctx, model: undefined });
-    expect(next.details.results[0]).toMatchObject({ status: "completed", resumedFrom: resume, tools: [], model: "fixture/model" });
-    expect(next.details.results[0].id).not.toBe(resume);
-    expect(next.content[0].text).toContain("SECOND");
-    expect(h.sent).toEqual([]);
-  } finally {
-    await h.close();
-  }
-});
-
-test("shutdown records accumulated usage once without retaining or delivering background reports", async () => {
-  const h = extensionHarness();
-  try {
-    const run = h.tools.get("subagent");
-    for (const prompt of ["SCENARIO_STEER", "SCENARIO_ACCOUNT"]) {
-      await run.execute(prompt, { prompt, background: true }, undefined, undefined, h.ctx);
-    }
-    const list = async () => (await h.tools.get("subagent_control").execute("list", { action: "status" })).details.results;
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      const rows = await list();
-      if (rows.some((r: any) => r.usage?.turns) && rows.some((r: any) => r.currentTool)) break;
-      await Bun.sleep(10);
-    }
-    await h.handlers.get("session_shutdown")!();
-    expect(h.usages.map(r => r.usage.input).sort()).toEqual([3, 4]);
-    expect(await list()).toEqual([]);
-    expect(h.sent).toEqual([]);
-  } finally {
-    await h.close();
-  }
-});
-
-test("background completion is delivered as a follow-up message and recorded as usage", async () => {
-  const h = extensionHarness();
-  try {
-    const started = await h.tools.get("subagent").execute("call-1", { prompt: "SCENARIO_SLOW", background: true, label: "slow" }, undefined, undefined, h.ctx);
-    expect(started.details.results[0]).toMatchObject({ status: "running", label: "slow" });
-    h.handlers.get("turn_end")?.({ outcome: "error" }, {}); // Pi may retry.
-    const deadline = Date.now() + 5_000;
-    while (!h.sent.length && Date.now() < deadline) await Bun.sleep(20);
-    expect(h.sent).toHaveLength(1);
-    expect(h.sent[0]!.options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
-    expect(h.sent[0]!.message.customType).toBe("subagent-result");
-    expect(h.sent[0]!.message.content).toContain("SLOW_DONE");
-    expect(h.usages).toHaveLength(1);
-    expect(h.usages[0]).toMatchObject({ kind: "subagent", provider: "fixture", model: "model", note: "slow" });
-  } finally {
-    await h.close();
-  }
+test("/subagents lists, stops, inspects and clears without another model call", async () => {
+  await using h = harness(true);
+  const { id } = (await h.launch({ background: true })).details.results[0]!;
+  await h.command("");
+  await h.command(`stop ${id}`);
+  await h.command(id);
+  await h.command("clear");
+  await h.command("");
+  expect(h.notices[0]).toContain("1 running");
+  expect(h.notices[1]).toContain("[cancelled]");
+  expect(h.notices[2]).toEqual(h.notices[1]);
+  expect(h.notices[3]).toContain("Cleared 1");
+  expect(h.notices[4]).toBe("No retained children.");
 });

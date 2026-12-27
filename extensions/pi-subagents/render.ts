@@ -32,7 +32,7 @@ function resultsFrom(details: unknown): ChildResult[] {
 export function renderChildCall(args: Record<string, unknown>, theme: Theme): Component {
   const name = typeof args.action === "string"
     ? `subagent_control ${oneLine(args.action, 32)}`
-    : `subagent${args.background === true ? " · background" : ""}`;
+    : `subagent${args.fork === true ? " · fork" : ""}${args.background === true ? " · background" : ""}`;
   const label = typeof args.label === "string" ? ` · ${oneLine(args.label)}` : "";
   const run = args.id ?? args.resume;
   const id = typeof run === "string" ? ` · ${oneLine(run, 64)}` : "";

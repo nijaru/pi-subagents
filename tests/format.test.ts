@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import { ChildEvents } from "../extensions/pi-subagents/events.ts";
-import { finalizeOutput, reportText, summaryLine, truncateHeadTail, utf8Prefix, withCredentialHint } from "../extensions/pi-subagents/format.ts";
+import { parentContext } from "./fixtures/session.ts";
+import { finalizeOutput, modelsText, reportText, summaryLine, truncateHeadTail, utf8Prefix, withCredentialHint } from "../extensions/pi-subagents/format.ts";
 import { renderChildNotice, renderChildResult, stripTerminalControls } from "../extensions/pi-subagents/render.ts";
 import { MAX_INLINE_OUTPUT_BYTES, MAX_STREAM_BYTES } from "../extensions/pi-subagents/limits.ts";
 import { addUsage, emptyUsage, type ChildResult } from "../extensions/pi-subagents/types.ts";
@@ -10,19 +11,20 @@ const baseResult = (patch: Partial<ChildResult> = {}): ChildResult => ({
   id: "sa-1", status: "completed", output: "ANSWER", startedAt: 1000, finishedAt: 2000, ...patch,
 });
 
-test("hide only model-pattern warnings on success; retain diagnostics on failure", () => {
-  const pattern = 'Warning: No models match pattern "other/model"';
-  const result = baseResult({ error: pattern });
-  expect(reportText(result)).not.toContain("Warning:");
-  expect(result.error).toBe(pattern);
-  expect(reportText(baseResult({ error: pattern + "\nWarning: disk full" }))).toEndWith("ANSWER\nWarning: disk full");
-  expect(reportText(baseResult({ status: "failed", error: pattern }))).toContain(pattern);
+test("models lists supported effort and prefers scoped models", () => {
+  const ctx = parentContext();
+  expect(modelsText(ctx)).toBe("Parent: fixture/model (off)\nAvailable models (thinking levels):\nfixture/model (off)");
+  const model = { ...ctx.model!, id: "scoped" };
+  expect(modelsText({ ...ctx, scopedModels: [{ model }] })).toEndWith("\nfixture/scoped (off)");
 });
 
 test("UTF-8 helpers never split code points", () => {
   expect(utf8Prefix("界🙂abc", 4)).toBe("界");
   expect(utf8Prefix("界🙂abc", 5)).toBe("界");
   expect(utf8Prefix("界🙂abc", 8)).toBe("界🙂a");
+  const marker = "\n…[truncated]…\n";
+  expect(truncateHeadTail("abcde" + "x".repeat(50) + "🙂ab", Buffer.byteLength(marker) + 10)).toBe(`abcde${marker}ab`);
+  expect(truncateHeadTail("🙂abc", 3)).toBe("");
   const tail = truncateHeadTail("HEAD" + "x".repeat(200) + "TAIL", 40);
   expect(tail.startsWith("HEAD")).toBe(true);
   expect(tail.endsWith("TAIL")).toBe(true);
@@ -31,8 +33,9 @@ test("UTF-8 helpers never split code points", () => {
 });
 
 test("large output spills to a readable file with a bounded inline preview", () => {
-  const small = finalizeOutput("small", "sa-small");
-  expect(small).toEqual({ output: "small" });
+  const exact = "🙂".repeat(10 * 1024);
+  expect(MAX_INLINE_OUTPUT_BYTES).toBe(40 * 1024);
+  expect(finalizeOutput(exact, "sa-1")).toEqual({ output: exact });
   const big = "界🙂".repeat(30_000);
   const result = finalizeOutput(big, "sa-big");
   expect(result.outputFile).toBeDefined();
@@ -44,6 +47,13 @@ test("large output spills to a readable file with a bounded inline preview", () 
   fs.rmSync(result.outputFile!, { force: true });
 });
 
+test("spill failure leaves a bounded diagnostic and no file claim", () => {
+  const result = finalizeOutput("🙂".repeat(11000), "invalid\0name");
+  expect(result.outputFile).toBeUndefined();
+  expect(result.output).toContain("failed to write");
+  expect(Buffer.byteLength(result.output)).toBeLessThanOrEqual(40 * 1024);
+});
+
 test("report text renders completed, failed, running, and session states", () => {
   expect(summaryLine(baseResult())).toBe("sa-1 [completed] · 1s");
   expect(summaryLine(baseResult({ label: "review", model: "fixture/model", startedAt: 0, finishedAt: 250 }))).toBe('sa-1 "review" [completed] · 250ms · fixture/model');
@@ -52,7 +62,8 @@ test("report text renders completed, failed, running, and session states", () =>
   expect(reportText(baseResult({ label: "review" }))).toContain("ANSWER");
   expect(reportText(baseResult({ status: "failed", output: "PARTIAL", error: "provider died" }))).toContain("Error: provider died");
   expect(reportText(baseResult({ status: "failed", output: "PARTIAL", error: "provider died" }))).toContain("Partial output:\nPARTIAL");
-  expect(reportText(baseResult({ sessionFile: "/tmp/s.jsonl" }))).toContain("Session: /tmp/s.jsonl");
+  expect(summaryLine(baseResult({ model: "p/m", thinking: "low", forked: true }))).toEndWith("p/m (low) · forked");
+  expect(reportText(baseResult({ resumedFrom: "sa-2", resumable: true }))).toContain("from sa-2 · resumable");
   expect(withCredentialHint("No API key")).toContain("Hint:");
 });
 
@@ -78,7 +89,7 @@ test("stream reduces to final answer, excludes tool narration, and aggregates us
   events.accept({ type: "message_update", usage, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hello " } } as any);
   events.accept({ type: "message_update", usage, assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "hello world" } } as any);
   events.accept({ type: "message_end", message: { role: "assistant", content: "hello world", stopReason: "stop", usage } } as any);
-  const outcome = events.finish({ kind: "settled" }, "");
+  const outcome = events.finish({ kind: "settled" });
   expect(outcome.status).toBe("completed");
   expect(outcome.output).toBe("hello world");
   expect(outcome.usage?.input).toBe(4);
@@ -100,7 +111,7 @@ test("streaming buffers stay bounded for noisy children and capture message mode
   for (let i = 0; i < 80; i++) {
     events.accept({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x".repeat(100_000) } } as any);
   }
-  const outcome = events.finish({ kind: "cancelled" }, "");
+  const outcome = events.finish({ kind: "cancelled" });
   expect(Buffer.byteLength(outcome.output, "utf8")).toBeLessThanOrEqual(MAX_STREAM_BYTES + 64);
   expect(outcome.output).toContain("[stream truncated]");
 
@@ -113,26 +124,23 @@ test("outcome preserves partial streaming text and truthful failure states", () 
   const aborted = new ChildEvents();
   aborted.accept({ type: "message_start", message: { role: "assistant", content: [] } } as any);
   aborted.accept({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "PART" } } as any);
-  const cancelled = aborted.finish({ kind: "cancelled" }, "");
+  const cancelled = aborted.finish({ kind: "cancelled" });
   expect(cancelled).toMatchObject({ status: "cancelled", output: "PART" });
   expect(cancelled.error).toContain("cancelled");
 
   const length = new ChildEvents();
   length.accept({ type: "message_end", message: { role: "assistant", content: "PARTIAL", stopReason: "length" } } as any);
-  expect(length.finish({ kind: "settled" }, "").status).toBe("incomplete");
+  expect(length.finish({ kind: "settled" }).status).toBe("incomplete");
 
   const provider = new ChildEvents();
   provider.accept({ type: "message_end", message: { role: "assistant", content: "", stopReason: "error", errorMessage: "Invalid API key" } } as any);
-  const failed = provider.finish({ kind: "settled" }, "");
+  const failed = provider.finish({ kind: "settled" });
   expect(failed.status).toBe("failed");
   expect(failed.error).toContain("Hint:");
 
   const empty = new ChildEvents();
   empty.accept({ type: "message_end", message: { role: "assistant", content: "", stopReason: "stop" } } as any);
-  expect(empty.finish({ kind: "settled" }, "").status).toBe("failed");
-
-  const withStderr = new ChildEvents();
-  expect(withStderr.finish({ kind: "failure", message: "boom" }, "stderr line").error).toContain("stderr line");
+  expect(empty.finish({ kind: "settled" }).status).toBe("failed");
 });
 
 test("a failed follow-up keeps completed answers without claiming success", () => {
@@ -140,7 +148,7 @@ test("a failed follow-up keeps completed answers without claiming success", () =
   events.accept({ type: "message_end", message: { role: "assistant", content: "FIRST", stopReason: "stop" } } as any);
   events.accept({ type: "message_start", message: { role: "assistant", content: [] } } as any);
   events.accept({ type: "message_end", message: { role: "assistant", content: "PARTIAL", stopReason: "length" } } as any);
-  expect(events.finish({ kind: "settled" }, "")).toMatchObject({ status: "incomplete", output: "FIRST\n\nPARTIAL" });
+  expect(events.finish({ kind: "settled" })).toMatchObject({ status: "incomplete", output: "FIRST\n\nPARTIAL" });
 });
 
 test.each(["toolUse", "stop"])("completed answers exclude tool-use narration (%s)", (stopReason) => {
@@ -150,7 +158,7 @@ test.each(["toolUse", "stop"])("completed answers exclude tool-use narration (%s
   expect(events.activity).toBe("tool");
   events.accept({ type: "tool_execution_end", toolName: "read" } as any);
   events.accept({ type: "message_end", message: { role: "assistant", content: "FINAL", stopReason: "stop" } } as any);
-  const outcome = events.finish({ kind: "settled" }, "");
+  const outcome = events.finish({ kind: "settled" });
   expect(outcome).toMatchObject({ status: "completed", output: "FINAL" });
 });
 

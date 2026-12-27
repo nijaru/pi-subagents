@@ -1,5 +1,6 @@
 /** Parent-facing result types, usage accumulation, and shared message helpers. */
 import type { Message, ModelThinkingLevel, Usage } from "@earendil-works/pi-ai";
+import type { FileEntry } from "@earendil-works/pi-coding-agent";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ModelThinkingLevel[];
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
@@ -24,25 +25,30 @@ export interface ChildSettings {
   readonly tools: readonly string[];
   readonly model?: string;
   readonly thinking?: ThinkingLevel;
-  readonly fullConfig?: boolean;
+  readonly trusted?: boolean;
+  readonly systemPrompt?: string;
 }
 
 export interface ChildTask extends ChildSettings {
   readonly id: string;
   readonly prompt: string;
-  readonly trustProject?: boolean;
-  readonly persist?: boolean;
-  readonly resumeFile?: string;
+  readonly forked?: boolean;
   readonly resumedFrom?: string;
+  readonly forkEntries?: readonly FileEntry[];
 }
 
 export type LaunchOptions = {
   readonly prompt: string;
   readonly background: boolean;
-  readonly trustProject?: boolean;
 } & (
-  | (ChildSettings & { readonly persist?: boolean })
-  | { readonly resume: string; readonly label?: string }
+  | (ChildSettings & { readonly fork?: boolean; readonly forkEntries?: readonly FileEntry[] })
+  | {
+      readonly resume: string;
+      readonly label?: string;
+      readonly model?: string;
+      readonly thinking?: ThinkingLevel;
+      readonly tools?: readonly string[];
+    }
 );
 
 /** One bounded view of a child, for tool results, notifications, and status. */
@@ -53,7 +59,7 @@ export interface ChildResult {
   output?: string;
   error?: string;
   outputFile?: string;
-  sessionFile?: string;
+  forked?: boolean;
   resumedFrom?: string;
   continuedBy?: string;
   resumable?: boolean;

@@ -1,16 +1,18 @@
-/** One handle per execution. Active runs own processes; only a conversation's tip can continue it. */
+/** One handle per execution. Active runs own in-memory sessions; only a conversation's tip can continue it. */
 import { randomInt, randomUUID } from "node:crypto";
-import { ChildRun } from "./child.ts";
+import { SessionManager, type ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { ChildRun, type SessionHandle } from "./child.ts";
 import { MAX_CONCURRENCY, MAX_RETAINED } from "./limits.ts";
-import type { ChildResult, ChildSettings, ChildTask, LaunchOptions } from "./types.ts";
+import { failed, type ChildResult, type ChildSettings, type ChildTask, type LaunchOptions } from "./types.ts";
 
 interface ManagerHooks {
+  createSession(task: ChildTask, sessionManager: SessionManager, parentRegistry?: ModelRegistry): Promise<SessionHandle>;
   onBackgroundResults?(results: ChildResult[]): void;
   onUsage?(result: ChildResult): void;
 }
 
 interface Active { run: ChildRun; notify: boolean }
-interface Finished { result: ChildResult; settings?: ChildSettings }
+interface Finished { result: ChildResult; settings: ChildSettings; sessionManager?: SessionManager }
 
 export class SubagentManager {
   private readonly active = new Map<string, Active>();
@@ -21,16 +23,17 @@ export class SubagentManager {
   private closed = false;
   private nextHandle = randomInt(1, 1_000_000);
 
-  constructor(private readonly hooks: ManagerHooks = {}) {}
+  constructor(private readonly hooks: ManagerHooks) {}
 
-  start(options: LaunchOptions, signal?: AbortSignal, onProgress?: (result: ChildResult) => void) {
+  start(options: LaunchOptions, signal?: AbortSignal, onProgress?: (result: ChildResult) => void, parentRegistry?: ModelRegistry) {
     if (signal?.aborted) throw new Error("Subagent cancelled.");
     if (this.closed) throw new Error("The parent session is closing; no new children can start.");
     if (this.active.size >= MAX_CONCURRENCY) throw new Error(`Too many active subagents (maximum ${MAX_CONCURRENCY}).`);
 
     const handle = `sa-${this.nextHandle++}`;
-    const { prompt, background, trustProject, ...request } = options;
-    const runSpec = { id: randomUUID(), prompt, trustProject };
+    const { prompt, background, ...request } = options;
+    const runSpec = { id: randomUUID(), prompt };
+    let sessionManager: SessionManager;
     let settings: ChildSettings;
     let task: ChildTask;
     if ("resume" in request) {
@@ -40,20 +43,31 @@ export class SubagentManager {
         throw this.unknown(request.resume);
       }
       if (prior.result.continuedBy) throw new Error(`Child ${request.resume} already continued as ${prior.result.continuedBy}. Inspect that run instead.`);
-      if (!prior.settings || !prior.result.sessionFile) throw new Error(`No resumable session for ${request.resume}. Start with persist: true to save a conversation.`);
-      settings = { ...prior.settings, label: request.label ?? prior.settings.label };
-      task = { ...settings, ...runSpec, resumedFrom: request.resume, resumeFile: prior.result.sessionFile };
-      // Transfer the right to append synchronously, before any callback or spawn.
+      if (!prior.sessionManager) throw new Error(`No resumable session for ${request.resume}.`);
+      settings = {
+        ...prior.settings,
+        label: request.label ?? prior.settings.label,
+        model: request.model ?? prior.settings.model,
+        thinking: request.thinking ?? prior.settings.thinking,
+        tools: request.tools ? Object.freeze([...request.tools]) : prior.settings.tools,
+      };
+      task = { ...settings, ...runSpec, resumedFrom: request.resume };
+      // Transfer the conversation before session creation or any progress callback.
+      sessionManager = prior.sessionManager;
+      delete prior.sessionManager;
       prior.result.continuedBy = handle;
       delete prior.result.resumable;
-      prior.settings = undefined;
     } else {
-      const { persist, ...config } = request;
+      const { fork, forkEntries, ...config } = request;
+      sessionManager = SessionManager.inMemory(config.cwd, undefined, forkEntries ? [...forkEntries] : undefined);
       settings = { ...config, tools: Object.freeze([...config.tools]) };
-      task = { ...settings, ...runSpec, persist };
+      task = { ...settings, ...runSpec, forked: fork };
     }
 
-    const run = new ChildRun(Object.freeze(task), handle, { onProgress: background ? undefined : onProgress });
+    const run = new ChildRun(Object.freeze(task), handle, sessionManager, {
+      createSession: (child, session) => this.hooks.createSession(child, session, parentRegistry),
+      onProgress: background ? undefined : onProgress,
+    });
     const active = { run, notify: background };
     this.active.set(handle, active);
     const abort = () => run.cancel();
@@ -62,14 +76,27 @@ export class SubagentManager {
       signal?.removeEventListener("abort", abort);
       this.active.delete(handle);
       if (!this.closed) {
-        if (this.finished.size >= MAX_RETAINED) this.finished.delete(this.finished.keys().next().value!);
-        // Remember resolved defaults, but never carry --approve into another process.
-        const saved = result.sessionFile ? {
-          ...settings, model: settings.model ?? run.resolvedModel ?? result.model, thinking: settings.thinking ?? result.thinking,
-          fullConfig: settings.fullConfig || trustProject,
-        } : undefined;
-        if (saved) result.resumable = true;
-        this.finished.set(handle, { result, settings: saved });
+        const resolvedSettings = {
+          ...settings, model: run.resolvedModel ?? result.model, thinking: result.thinking ?? settings.thinking,
+        };
+        const finished: Finished = { result, settings: resolvedSettings };
+        if (result.resumedFrom && !run.promptStarted && failed(result)) {
+          const prior = this.finished.get(result.resumedFrom);
+          if (prior) {
+            prior.sessionManager = sessionManager;
+            prior.result.resumable = true;
+            delete prior.result.continuedBy;
+          }
+        } else {
+          result.resumable = true;
+          finished.sessionManager = sessionManager;
+        }
+        if (this.finished.size >= MAX_RETAINED) {
+          const oldest = this.finished.keys().next().value!;
+          this.finished.delete(oldest);
+          this.pending.delete(oldest);
+        }
+        this.finished.set(handle, finished);
         if (active.notify) {
           this.pending.set(handle, result);
           this.scheduleIdleDelivery();
@@ -96,7 +123,15 @@ export class SubagentManager {
     this.scheduled = setImmediate(() => {
       this.scheduled = undefined;
       if (this.busy || this.closed || !this.pending.size) return;
-      try { this.hooks.onBackgroundResults?.(this.takeReports()); } catch { /* Still available by handle. */ }
+      if (!this.hooks.onBackgroundResults) return;
+      const reports = this.takeReports();
+      try { this.hooks.onBackgroundResults(reports); } catch {
+        // Retry at the next boundary, not in a busy loop.
+        for (const { id } of reports) {
+          const retained = this.finished.get(id);
+          if (retained) this.pending.set(id, retained.result);
+        }
+      }
     });
   }
 
@@ -106,11 +141,15 @@ export class SubagentManager {
     return reports;
   }
 
-  disarmBackground(): void {
+  cancelBackground(): void {
     this.pending.clear();
     if (this.scheduled) clearImmediate(this.scheduled);
     this.scheduled = undefined;
-    for (const record of this.active.values()) record.notify = false;
+    for (const record of this.active.values()) {
+      if (!record.notify) continue;
+      record.notify = false;
+      record.run.cancel();
+    }
   }
 
   private unknown(id: string): Error {
@@ -129,7 +168,7 @@ export class SubagentManager {
     // Do not serialize every retained answer into the parent's session for a list request.
     const rows = Array.from(this.active.values(), ({ run }) => run.snapshot());
     for (const { result } of this.finished.values()) {
-      const { output: _output, error: _error, outputFile: _outputFile, sessionFile: _sessionFile, ...summary } = result;
+      const { output: _output, error: _error, outputFile: _outputFile, ...summary } = result;
       rows.push(structuredClone(summary));
     }
     return rows;
@@ -165,7 +204,7 @@ export class SubagentManager {
 
   async close(): Promise<void> {
     this.closed = true;
-    this.disarmBackground();
+    this.cancelBackground();
     this.finished.clear();
     await Promise.all(Array.from(this.active.values(), ({ run }) => {
       run.cancel();

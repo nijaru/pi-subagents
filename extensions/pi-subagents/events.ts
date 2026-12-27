@@ -1,8 +1,8 @@
-/** Bounded reduction of child RPC events: final answer, status, usage, and content-free activity. */
+/** Bounded reduction of session events: final answer, status, usage, and content-free activity. */
 import type { StopReason, Usage } from "@earendil-works/pi-ai";
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { boundedError, truncateHeadTail, utf8Prefix, withCredentialHint } from "./format.ts";
 import { MAX_STREAM_BLOCKS, MAX_STREAM_BYTES } from "./limits.ts";
-import type { ChildEvent } from "./rpc.ts";
 import { addUsage, emptyUsage, isUsage, textFromMessage, type ChildActivity, type ChildStatus, type UsageSummary } from "./types.ts";
 
 export type ChildEnd =
@@ -97,7 +97,7 @@ export class ChildEvents {
   }
 
   /** Returns whether visible state changed. Malformed token payloads throw. */
-  accept(event: ChildEvent): boolean {
+  accept(event: AgentSessionEvent): boolean {
     if (this.closed) return false;
     const { activity, currentTool } = this;
     const turns = this.accumulated?.turns;
@@ -114,24 +114,27 @@ export class ChildEvents {
         this.note("model");
         break;
       case "message_update": {
-        if (isUsage(event.usage)) this.streamingUsage = structuredClone(event.usage);
+        if (event.message?.role === "assistant" && isUsage(event.message.usage)) {
+          this.streamingUsage = structuredClone(event.message.usage);
+        }
         const update = event.assistantMessageEvent;
-        switch (update?.type) {
+        if ((update.type === "text_start" || update.type === "text_delta" || update.type === "text_end") &&
+          (!Number.isSafeInteger(update.contentIndex) || update.contentIndex < 0)) {
+          throw new Error("Child emitted a malformed text block index.");
+        }
+        switch (update.type) {
           case "text_start": {
-            if (!Number.isSafeInteger(update.contentIndex) || update.contentIndex < 0) throw new Error("Child RPC emitted a malformed text block index.");
             this.ensureBlock(update.contentIndex);
             this.note("text");
             break;
           }
           case "text_delta":
-            if (typeof update.delta !== "string") throw new Error("Child RPC emitted a malformed text delta.");
-            if (!Number.isSafeInteger(update.contentIndex) || update.contentIndex < 0) throw new Error("Child RPC emitted a malformed text block index.");
+            if (typeof update.delta !== "string") throw new Error("Child emitted a malformed text delta.");
             this.appendStream(update.contentIndex, update.delta);
             this.note("text");
             break;
           case "text_end":
-            if (typeof update.content !== "string") throw new Error("Child RPC emitted malformed completed text.");
-            if (!Number.isSafeInteger(update.contentIndex) || update.contentIndex < 0) throw new Error("Child RPC emitted a malformed text block index.");
+            if (typeof update.content !== "string") throw new Error("Child emitted malformed completed text.");
             this.completeStream(update.contentIndex, update.content);
             this.note("text");
             break;
@@ -150,11 +153,8 @@ export class ChildEvents {
           this.blocks.clear();
           this.streamBytes = 0;
           this.streamTruncated = false;
-          const meta = message as { provider?: unknown; model?: unknown };
-          if (typeof meta.provider === "string" && typeof meta.model === "string") {
-            this.provider = meta.provider;
-            this.model = meta.model;
-          }
+          this.provider = message.provider;
+          this.model = message.model;
           // Pi executes tool calls by content, even when a provider reports "stop".
           this.stopReason = message.stopReason === "stop" && Array.isArray(message.content) &&
             message.content.some(block => block?.type === "toolCall") ? "toolUse" : message.stopReason;
@@ -213,8 +213,8 @@ export class ChildEvents {
     return this.messageText;
   }
 
-  /** Finalize once; freezes partial text and usage before cleanup. */
-  finish(end: ChildEnd, stderrText: string): ChildOutcome {
+  /** Finalize once; freezes partial text and usage. */
+  finish(end: ChildEnd): ChildOutcome {
     if (this.closed) throw new Error("Child outcome requested twice.");
     this.closed = true;
     const partial = this.visible();
@@ -269,10 +269,6 @@ export class ChildEvents {
       }
     }
     if (this.priorAnswers) output = output ? `${this.priorAnswers}\n\n${output}` : this.priorAnswers;
-    if (stderrText.trim()) {
-      const diagnostic = boundedError(stderrText, 2048);
-      error = error ? `${error}\n${diagnostic}` : diagnostic;
-    }
     return {
       status,
       output,

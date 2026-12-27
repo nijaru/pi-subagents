@@ -1,36 +1,34 @@
 /** Tool schemas, argument validation, tool selection, and cwd resolution. */
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionToolContext, FileEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Type, type Static } from "typebox";
-import { MAX_LABEL_CHARS, MAX_PROMPT_BYTES, MAX_TOOLS } from "./limits.ts";
+import { BUILTIN_READ_TOOLS, BUILTIN_TOOLS, MAX_LABEL_CHARS, MAX_PROMPT_BYTES, MAX_TOOLS } from "./limits.ts";
 import { THINKING_LEVELS, type LaunchOptions } from "./types.ts";
 
-export const BUILTIN_READ_TOOLS = ["read", "grep", "find", "ls"] as const;
-const READ_ONLY = new Set<string>(BUILTIN_READ_TOOLS);
+const delegationTools = new Set(["subagent", "subagent_control"]);
 
 // Structural schema only: strict-tool backends differ on numeric/string
 // constraints. Runtime validation owns limits and command-specific rules.
 export const SubagentParamsSchema = Type.Object({
   prompt: Type.String({ description: "Self-contained task with evidence, scope, constraints, expected output, and checks; at most 100 KiB UTF-8." }),
   label: Type.Optional(Type.String({ description: "Short name for reports and the UI, at most 80 characters on one line." })),
+  fork: Type.Optional(Type.Boolean({ description: "Start from the parent's current branch, system prompt and active tools instead of a fresh conversation." })),
+  resume: Type.Optional(Type.String({ description: "Continue the latest retained handle (sa-N) in memory. Omit fork and cwd." })),
   background: Type.Optional(Type.Boolean({ description: "Return a handle immediately and deliver the report into this conversation when the child finishes. Default false: block until the child finishes." })),
   tools: Type.Optional(Type.Array(Type.String(), {
-    description: "Omit for the parent's active read-only built-ins (often just read). An explicit list is exact: up to 64 active or callable parent tools, no delegation. [] is reasoning-only.",
+    description: "Fresh defaults to read, grep, find, ls. Fork inherits active tools; resume keeps prior tools. Select up to 64 built-ins or active/callable parent tools, excluding delegation. [] is reasoning-only.",
   })),
-  model: Type.Optional(Type.String({ description: "Exact provider/model-id; omitted inherits the parent model." })),
-  thinking: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string", description: "Levels vary by model. Omit unless known: same model inherits parent effort, others use their default." })),
+  model: Type.Optional(Type.String({ description: "Exact provider/model-id; defaults to the parent model or the resumed child's model." })),
+  thinking: Type.Optional(Type.Enum(THINKING_LEVELS, { type: "string", description: "See subagent_control models for supported levels. Defaults to prior effort on resume, parent effort for the same model, otherwise the model default." })),
   cwd: Type.Optional(Type.String({ description: "Working directory, absolute or relative to the parent cwd. Concurrent writers need separate worktrees." })),
-  persist: Type.Optional(Type.Boolean({ description: "Save this conversation so it can be resumed by handle. Default false; may store sensitive data." })),
-  resume: Type.Optional(Type.String({ description: "Latest saved run handle (sa-N). Stays saved. Send only resume and prompt, optionally label, background or trustProject." })),
-  trustProject: Type.Optional(Type.Boolean({ description: "Pass one-shot --approve so child project resources load. Parent trust is not inherited." })),
-  fullConfig: Type.Optional(Type.Boolean({ description: "Load extensions and MCP for read-only or reasoning-only work. Required for extension-provided models." })),
 }, { additionalProperties: false });
 
 export const ControlParamsSchema = Type.Object({
-  action: Type.Enum(["status", "steer", "stop"] as const, { type: "string",
-    description: "status lists runs or reads one report. steer queues a correction for a running child only. stop cancels and returns its report.",
+  action: Type.Enum(["status", "models", "steer", "stop"] as const, { type: "string",
+    description: "status lists runs or reads one report. models lists models and thinking levels. steer queues a correction for a running child only. stop cancels and returns its report.",
   }),
   id: Type.Optional(Type.String({ description: "Run handle (sa-N). Required for steer and stop." })),
   message: Type.Optional(Type.String({ description: "steer only: correction for the current run, at most 100 KiB UTF-8." })),
@@ -39,43 +37,57 @@ export const ControlParamsSchema = Type.Object({
 export type SubagentParams = Static<typeof SubagentParamsSchema>;
 export type ControlParams = Static<typeof ControlParamsSchema>;
 
-export function childProfile(tools: readonly string[], fullConfig?: boolean, trustProject?: boolean): { configured: boolean } {
-  // Mutation and custom tools must run with configured policy hooks rather
-  // than a bare built-in that silently bypasses them.
-  const configured = fullConfig === true || trustProject === true || tools.some((tool) => !READ_ONLY.has(tool));
-  return { configured };
+export function selectTools(requested: readonly string[] | undefined, active: readonly string[], callable: readonly string[], fork = false): string[] {
+  if (requested === undefined) {
+    return fork ? active.filter(name => !delegationTools.has(name)) : [...BUILTIN_READ_TOOLS];
+  }
+  if (requested.some(name => delegationTools.has(name))) throw new Error("Children are leaves: subagent tools cannot be delegated.");
+  const eligible = new Set([...BUILTIN_TOOLS, ...active, ...callable]);
+  const unavailable = requested.filter(name => !eligible.has(name));
+  if (unavailable.length) throw new Error(`Child tools must be built-in or active or callable in the parent: ${unavailable.join(", ")}.`);
+  return [...requested];
 }
 
-export function selectTools(requested: string[] | undefined, active: string[], callable: readonly string[]): string[] {
-  const defaults = BUILTIN_READ_TOOLS.filter((name) => active.includes(name));
-  const tools = requested ?? defaults;
-  if (requested === undefined && tools.length === 0) throw new Error("No default child tools are active. Specify tools: [] for a reasoning-only task.");
-  if (tools.some((name) => name === "subagent" || name === "subagent_control")) throw new Error("Children are leaves: subagent tools cannot be delegated.");
-  const eligible = new Set([...active, ...callable]);
-  const unavailable = tools.filter((name) => !eligible.has(name));
-  if (unavailable.length) {
-    const hint = defaults.length && tools.every((name) => READ_ONLY.has(name))
-      ? ` Omit tools to use this parent's read-only defaults: ${defaults.join(", ")}.`
-      : "";
-    throw new Error(`Child tools must be active or callable in the parent: ${unavailable.join(", ")}.${hint}`);
+/** Close outstanding calls in the copied prefix without changing the parent branch. */
+export function buildForkEntries(ctx: ExtensionToolContext): FileEntry[] {
+  const header = ctx.sessionManager.getHeader();
+  const branch = ctx.sessionManager.getBranch();
+  const entries: FileEntry[] = header ? [header, ...branch] : [...branch];
+  const answered = new Set<string>();
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i]!;
+    if (entry.type !== "message") continue;
+    const { message } = entry;
+    if (message.role === "toolResult") {
+      answered.add(message.toolCallId);
+      continue;
+    }
+    if (message.role !== "assistant") break;
+    let parentId = branch.at(-1)!.id;
+    for (const call of message.content) {
+      if (call.type !== "toolCall" || answered.has(call.id)) continue;
+      const timestamp = Date.now();
+      const result: SessionMessageEntry = {
+        type: "message", id: randomUUID(), parentId, timestamp: new Date(timestamp).toISOString(),
+        message: {
+          role: "toolResult", toolCallId: call.id, toolName: call.name, timestamp, isError: false,
+          content: [{ type: "text", text: "[delegated to subagent]" }],
+        },
+      };
+      entries.push(result);
+      parentId = result.id;
+    }
+    break;
   }
-  return [...tools];
+  return entries;
 }
 
 /** Resolve parent defaults once; resume never re-reads the parent's current settings. */
 export function resolveLaunch(params: SubagentParams, active: string[], ctx: ExtensionToolContext): LaunchOptions {
   validateSubagent(params);
-  if (params.resume !== undefined) {
-    return {
-      prompt: params.prompt, resume: params.resume.trim(), label: params.label?.trim(),
-      background: params.background === true, trustProject: params.trustProject,
-    };
-  }
-  const tools = selectTools(params.tools, active, ctx.tools.map((tool) => tool.name));
-  const cwd = resolveCwd(ctx.cwd || process.cwd(), params.cwd);
+  const base = { prompt: params.prompt, label: params.label?.trim(), background: params.background === true };
   const parent = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
-  const model = params.model?.trim() ?? parent;
-  const thinking = params.thinking ?? (model === parent ? ctx.thinkingLevel : undefined);
+  const model = params.model?.trim() ?? (params.resume === undefined ? parent : undefined);
   if (params.thinking !== undefined && model) {
     const slash = model.indexOf("/");
     const known = model === parent ? ctx.model : ctx.modelRegistry.find(model.slice(0, slash), model.slice(slash + 1));
@@ -86,7 +98,17 @@ export function resolveLaunch(params: SubagentParams, active: string[], ctx: Ext
       }
     }
   }
-  return { ...params, label: params.label?.trim(), background: params.background === true, tools, cwd, model, thinking };
+  const fork = params.fork === true;
+  const tools = () => selectTools(params.tools, active, ctx.tools.map(tool => tool.name), fork);
+  if (params.resume !== undefined) {
+    return { ...base, resume: params.resume, model, thinking: params.thinking, tools: params.tools && tools() };
+  }
+  const thinking = params.thinking ?? (model && parent && model === parent ? ctx.thinkingLevel : undefined);
+  return {
+    ...base, model, thinking, tools: tools(), cwd: resolveCwd(ctx.cwd || process.cwd(), params.cwd),
+    trusted: ctx.isProjectTrusted(), fork,
+    ...(fork ? { forkEntries: buildForkEntries(ctx), systemPrompt: ctx.getSystemPrompt() } : {}),
+  };
 }
 
 function stringLimit(value: string | undefined, name: string, maximum: number): void {
@@ -114,12 +136,8 @@ export function validateSubagent(params: SubagentParams): void {
     }
   }
   if (params.resume !== undefined) {
-    if (!/^sa-\d+$/.test(params.resume.trim())) throw new Error("resume requires a run handle (sa-N), not a session path.");
-    const overrides = (["tools", "model", "thinking", "cwd", "persist", "fullConfig"] as const)
-      .filter(key => params[key] !== undefined);
-    if (overrides.length) {
-      throw new Error(`resume inherits the saved configuration; omit ${overrides.join(", ")}. Use {resume, prompt}.`);
-    }
+    if (!/^sa-\d+$/.test(params.resume)) throw new Error("resume requires a run handle (sa-N).");
+    if (params.fork !== undefined || params.cwd !== undefined) throw new Error("resume cannot be combined with fork or cwd.");
   }
   stringLimit(params.cwd, "cwd", 4096);
   if (params.cwd !== undefined && !params.cwd.trim()) throw new Error("cwd must not be blank.");
@@ -138,7 +156,8 @@ export function validateControl(params: ControlParams): void {
   stringLimit(params.id, "id", 128);
   if (params.id !== undefined && !params.id.trim()) throw new Error("id must not be blank.");
   byteLimit(params.message, "message", MAX_PROMPT_BYTES);
-  if (params.action !== "status" && !params.id?.trim()) throw new Error(`${params.action} requires id.`);
+  if (params.action === "models" && params.id !== undefined) throw new Error("models does not accept id.");
+  if ((params.action === "steer" || params.action === "stop") && !params.id) throw new Error(`${params.action} requires id.`);
   if (params.action === "steer") {
     if (!params.message?.trim()) throw new Error("steer requires a non-blank message.");
   } else if (params.message !== undefined) {

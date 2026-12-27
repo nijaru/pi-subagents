@@ -3,7 +3,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
-import { MAX_ERROR_BYTES, MAX_INLINE_OUTPUT_BYTES, MAX_STDERR_BYTES } from "./limits.ts";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { MAX_ERROR_BYTES, MAX_INLINE_OUTPUT_BYTES } from "./limits.ts";
 import { failed, type ChildResult } from "./types.ts";
 
 /** Return a UTF-8 prefix without splitting a code point. */
@@ -44,7 +46,7 @@ function utf8Suffix(value: string, maxBytes: number): string {
 
 const HEAD_TAIL_MARKER = "\n…[truncated]…\n";
 
-export function truncateHeadTail(value: string, maxBytes = MAX_STDERR_BYTES): string {
+export function truncateHeadTail(value: string, maxBytes = MAX_ERROR_BYTES): string {
   if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
   const markerBytes = Buffer.byteLength(HEAD_TAIL_MARKER, "utf8");
   if (maxBytes <= markerBytes) return utf8Prefix(value, maxBytes);
@@ -69,9 +71,8 @@ export function finalizeOutput(text: string, id: string): { output: string; outp
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, text, { mode: 0o600, flag: "wx" });
   } catch {
-    // Spilling is best effort; the bounded inline text still reports the truncation.
-    const output = truncateHeadTail(text, MAX_INLINE_OUTPUT_BYTES);
-    return { output };
+    const note = "\n\n[Output truncated: failed to write the full output to a spill file.]";
+    return { output: truncateHeadTail(text, MAX_INLINE_OUTPUT_BYTES - Buffer.byteLength(note)) + note };
   }
   const markerFor = (keptBytes: number) => `\n\n[Output truncated: kept ${keptBytes} of ${totalBytes} bytes. Full output: ${file}]`;
   let prefix = utf8Prefix(text, Math.max(0, MAX_INLINE_OUTPUT_BYTES - Buffer.byteLength(markerFor(MAX_INLINE_OUTPUT_BYTES), "utf8")));
@@ -87,7 +88,7 @@ export function finalizeOutput(text: string, id: string): { output: string; outp
 
 export function withCredentialHint(message: string): string {
   return /No API key|Invalid API key|No models match pattern|API key.*not found/i.test(message)
-    ? `${message}\n\nHint: Children inherit the parent process environment and load their own Pi credentials/configuration.`
+    ? `${message}\n\nHint: Check the provider credentials and available models with subagent_control models.`
     : message;
 }
 
@@ -117,7 +118,9 @@ export function summaryLine(result: ChildResult): string {
   const tokens = result.usage?.totalTokens;
   const details = [
     activity, running ? `${duration(result)} elapsed` : duration(result),
-    tokens ? `${tokens.toLocaleString("en-US")} tok` : "", result.model,
+    tokens ? `${tokens.toLocaleString("en-US")} tok` : "",
+    result.model && result.thinking ? `${result.model} (${result.thinking})` : result.model,
+    result.forked && "forked",
     result.resumedFrom && `from ${result.resumedFrom}`,
     result.continuedBy ? `continued as ${result.continuedBy}` : result.resumable && "resumable",
   ].filter(Boolean).join(" · ");
@@ -133,14 +136,19 @@ export function reportText(result: ChildResult): string {
     if (result.output) lines.push(result.output);
   } else {
     lines.push(result.output || "(no output)");
-    // Successful lean runs can lack unrelated provider extensions. Keep raw stderr in details.
-    const warning = result.error?.split(/\r?\n/).filter(line => !/^Warning: No models match pattern "[^"]+"$/.test(line)).join("\n").trim();
-    if (warning) lines.push(warning.startsWith("Warning:") ? warning : `Warning: ${warning}`);
-  }
-  if (result.sessionFile) {
-    lines.push(`Session: ${result.sessionFile}`);
+    if (result.error) lines.push(result.error.startsWith("Warning:") ? result.error : `Warning: ${result.error}`);
   }
   return lines.join("\n");
+}
+
+export function modelsText(ctx: ExtensionContext): string {
+  const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "none";
+  const models = ctx.scopedModels.length ? ctx.scopedModels.map(entry => entry.model) : ctx.modelRegistry.getAvailable();
+  return [
+    `Parent: ${current}${ctx.thinkingLevel ? ` (${ctx.thinkingLevel})` : ""}`,
+    models.length ? "Available models (thinking levels):" : "No available models.",
+    ...models.map(model => `${model.provider}/${model.id} (${getSupportedThinkingLevels(model).join(", ")})`),
+  ].join("\n");
 }
 
 export function statusText(results: readonly ChildResult[]): string {
