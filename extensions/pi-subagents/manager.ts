@@ -43,11 +43,13 @@ export class SubagentManager {
       }
       if (prior.result.continuedBy) throw new Error(`Child ${request.resume} already continued as ${prior.result.continuedBy}. Inspect that run instead.`);
       if (!prior.sessionManager) throw new Error(`No resumable session for ${request.resume}.`);
+      const model = request.model ?? prior.settings.model;
+      const modelChanged = request.model !== undefined && request.model !== prior.settings.model;
       settings = {
         ...prior.settings,
         label: request.label ?? prior.settings.label,
-        model: request.model ?? prior.settings.model,
-        thinking: request.thinking ?? prior.settings.thinking,
+        model,
+        thinking: request.thinking ?? (modelChanged ? undefined : prior.settings.thinking),
         tools: request.tools ? Object.freeze([...request.tools]) : prior.settings.tools,
       };
       task = { ...settings, prompt, resumedFrom: request.resume };

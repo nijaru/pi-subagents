@@ -146,7 +146,7 @@ export class SubagentRuntime {
     if (!task.tools.some(isMcpTool)) excludeTools.push("mcp__*", ...MCP_RESOURCE_TOOLS);
     // Existing history otherwise takes precedence over per-model defaults. Preserve
     // linked thinking entries and let the SDK clamp the fresh default to the model.
-    const thinkingLevel = task.thinking ?? (task.forked && model
+    const thinkingLevel = task.thinking ?? ((task.forked || task.resumedFrom) && model
       ? settingsManager.getModelThinkingLevel(model.provider, model.id) ?? settingsManager.getDefaultThinkingLevel() ?? "medium"
       : undefined);
     const { session } = await createAgentSession({

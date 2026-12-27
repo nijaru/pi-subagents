@@ -72,7 +72,7 @@ For human control, `/subagents` lists runs, `/subagents sa-42` shows one report,
 | `tools` | Replace defaults with up to 64 distinct built-ins or active or callable parent tools. `[]` means reasoning only. Children cannot delegate. |
 | `cwd` | Existing directory, absolute or relative to the parent's working directory. |
 | `model` | Exact `provider/model-id`. Defaults to the parent model for fresh tasks and forks, or the previous child model on resume. |
-| `thinking` | Supported effort for the selected model. Inherits the previous effort on resume, otherwise the parent's for the same model or Pi's default for a different model. |
+| `thinking` | Supported effort for the selected model. Inherits the previous effort on resume (same model) or the parent's for the same model, otherwise Pi's default for the new model. |
 
 ## Execution and recovery
 
@@ -98,7 +98,7 @@ From 0.0.33 and earlier:
 
 - Remove the old session-saving, configuration-loading and project-approval flags. Children run in process and inherit parent trust. There are no child session files or path-based continuations. Use the latest `resumable` handle in the live parent.
 - Fresh defaults now include all four read tools regardless of parent selection. Use `fork: true` for parent context and active non-delegation tools. Specify `tools` explicitly to replace either default.
-- Resume accepts label, model, thinking and tool overrides. Check `subagent_control` with `action: "models"` before switching models. Choose a compatible effort if the previous level isn't supported.
+- Resume accepts label, model, thinking and tool overrides. Check `subagent_control` with `action: "models"` before switching models. Switching models without `thinking` uses the new model's default.
 - Parent interruption now cancels background work rather than just suppressing delivery.
 
 From 0.0.27 or earlier, replace `command: "run"` with `subagent({prompt})` and `spawn` with `subagent({prompt, background: true})`. Remove timeout, join, wake and wait parameters. Move inspection and corrections to `subagent_control`. Read flat reports from `details.results`; use `status` with an ID for the full report.

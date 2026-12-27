@@ -155,6 +155,15 @@ test("model-changing forks use the new model default without breaking branch lin
   expect(parent.buildSessionContext().thinkingLevel).toBe("high");
 });
 
+test("model-changing resumes use the new model default instead of stale branch thinking", async () => {
+  await using h = fixture();
+  const first = await h.start({ model: "fixture/reasoner", thinking: "high", prompt: "first" }).done;
+  expect(first).toMatchObject({ status: "completed", model: "fixture/reasoner", thinking: "high" });
+  const second = await h.start({ resume: first.id, model: "fixture/model", prompt: "switch" }).done;
+  expect(second).toMatchObject({ status: "completed", model: "fixture/model", thinking: "off" });
+  expect(JSON.stringify(h.requests[1]!.messages)).toMatch(/first.*Reply 1.*switch/);
+});
+
 test("session_start registers tools headlessly; shutdown runs on success and missing tools", async () => {
   await using h = fixture();
   const extension = join(h.dir, "dynamic.js");

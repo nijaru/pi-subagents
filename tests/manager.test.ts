@@ -60,6 +60,15 @@ test("resume transfers the same memory once, applies overrides and pins effectiv
   expect(h.manager.list().every(row => row.output === undefined)).toBe(true);
 });
 
+test("resume switching model without thinking resets effort to model default", async () => {
+  await using h = harness();
+  const first = await h.manager.start({ ...fresh, model: "fixture/model", thinking: "high" }).done;
+  const second = await h.manager.start({ prompt: "switch", background: false, resume: first.id, model: "other/m" }).done;
+  expect(second.status).toBe("completed");
+  expect(h.calls[1]!.task.model).toBe("other/m");
+  expect(h.calls[1]!.task.thinking).toBeUndefined();
+});
+
 test("creation failure restores the previous tip without inheriting failed overrides", async () => {
   await using h = harness();
   const first = await h.manager.start(fresh).done;
