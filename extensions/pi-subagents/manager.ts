@@ -2,6 +2,7 @@
 import { randomInt } from "node:crypto";
 import { SessionManager, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { ChildRun, type SessionHandle } from "./child.ts";
+import type { ToolStep } from "./tool-activity.ts";
 import { MAX_CONCURRENCY, MAX_RETAINED } from "./limits.ts";
 import { failed, type ChildResult, type ChildSettings, type ChildTask, type LaunchOptions } from "./types.ts";
 
@@ -12,7 +13,7 @@ interface ManagerHooks {
 }
 
 interface Active { run: ChildRun; notify: boolean }
-interface Finished { result: ChildResult; settings: ChildSettings; sessionManager?: SessionManager }
+interface Finished { result: ChildResult; steps: readonly ToolStep[]; settings: ChildSettings; sessionManager?: SessionManager }
 
 export class SubagentManager {
   private readonly active = new Map<string, Active>();
@@ -80,7 +81,7 @@ export class SubagentManager {
         const resolvedSettings = {
           ...settings, model: run.resolvedModel ?? result.model, thinking: result.thinking ?? settings.thinking,
         };
-        const finished: Finished = { result, settings: resolvedSettings };
+        const finished: Finished = { result, settings: resolvedSettings, steps: run.steps };
         if (result.resumedFrom && !run.promptStarted && failed(result)) {
           const prior = this.finished.get(result.resumedFrom);
           if (prior) {
@@ -155,6 +156,15 @@ export class SubagentManager {
 
   private unknown(id: string): Error {
     return new Error(`Unknown child: ${id}. Use subagent_control status to list retained runs.`);
+  }
+
+  /** Local UI only. Never put tool previews into serialized results. */
+  live(id: string): Pick<ChildRun, "snapshot" | "steps" | "done"> | undefined {
+    return this.active.get(id)?.run;
+  }
+
+  steps(id: string): readonly ToolStep[] {
+    return this.live(id)?.steps ?? this.finished.get(id)?.steps ?? [];
   }
 
   inspect(id: string): ChildResult {

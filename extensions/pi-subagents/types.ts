@@ -52,8 +52,16 @@ export type LaunchOptions = {
     }
 );
 
+export interface ChildProgress {
+  activity?: ChildActivity;
+  currentTool?: string;
+  activeTools?: number;
+  activityStartedAt?: number;
+  lastUpdateAt?: number;
+}
+
 /** One bounded view of a child, for tool results, notifications, and status. */
-export interface ChildResult {
+export interface ChildResult extends ChildProgress {
   id: string;
   label?: string;
   status: ChildStatus;
@@ -70,8 +78,7 @@ export interface ChildResult {
   cwd?: string;
   startedAt: number;
   finishedAt?: number;
-  activity?: ChildActivity;
-  currentTool?: string;
+  interruptedAt?: number;
   usage?: UsageSummary;
 }
 

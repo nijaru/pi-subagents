@@ -2,8 +2,9 @@
 import type { StopReason, Usage } from "@earendil-works/pi-ai";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { boundedError, truncateHeadTail, utf8Prefix, withCredentialHint } from "./format.ts";
+import { ToolActivity } from "./tool-activity.ts";
 import { MAX_STREAM_BLOCKS, MAX_STREAM_BYTES } from "./limits.ts";
-import { addUsage, emptyUsage, isUsage, textFromMessage, type ChildActivity, type ChildStatus, type UsageSummary } from "./types.ts";
+import { addUsage, emptyUsage, isUsage, textFromMessage, type ChildActivity, type ChildProgress, type ChildStatus, type UsageSummary } from "./types.ts";
 
 export type ChildEnd =
   | { kind: "settled" }
@@ -31,19 +32,28 @@ export class ChildEvents {
   private errorMessage?: string;
   private accumulated?: UsageSummary;
   private get usage(): UsageSummary { return this.accumulated ??= emptyUsage(); }
-  private tools = new Map<string, number>();
+  readonly tools = new ToolActivity();
+  private since?: number;
+  private updated?: number;
   private _activity?: ChildActivity;
   private closed = false;
 
   get activity(): ChildActivity | undefined { return this._activity; }
-  get currentTool(): string | undefined { return this.tools.size ? [...this.tools.keys()].at(-1) : undefined; }
+  get progress(): ChildProgress {
+    const tool = this.tools.current;
+    if (tool) return {
+      activity: "tool" as const, currentTool: tool.name, activeTools: this.tools.count,
+      activityStartedAt: tool.startedAt, lastUpdateAt: tool.updatedAt,
+    };
+    return this.activity ? { activity: this.activity, activityStartedAt: this.since, lastUpdateAt: this.updated } : {};
+  }
   get usageSnapshot(): UsageSummary | undefined {
     return this.accumulated && structuredClone(this.accumulated);
   }
   get messageModel(): string | undefined { return this.provider && this.model ? `${this.provider}/${this.model}` : undefined; }
 
   private note(kind?: ChildActivity): void {
-    this._activity = this.tools.size ? "tool" : kind;
+    this._activity = this.tools.count ? "tool" : kind;
   }
 
   private orderedBlocks(): string {
@@ -96,10 +106,12 @@ export class ChildEvents {
     this.errorMessage = undefined;
   }
 
-  /** Returns whether visible state changed. Malformed token payloads throw. */
-  accept(event: AgentSessionEvent): boolean {
+  /** Publish transitions immediately and coalesce timestamps on continuous streams. */
+  accept(event: AgentSessionEvent, now = Date.now()): "transition" | "update" | false {
     if (this.closed) return false;
-    const { activity, currentTool } = this;
+    const { activity } = this;
+    const current = this.tools.current;
+    const previousUpdate = current?.updatedAt;
     const turns = this.accumulated?.turns;
     switch (event.type) {
       case "turn_start": this.note("model"); break;
@@ -182,27 +194,21 @@ export class ChildEvents {
         if (isUsage(event.result?.usage)) addUsage(this.usage, event.result.usage);
         this.note();
         break;
-      case "tool_execution_start": {
-        if (typeof event.toolName === "string") {
-          this.tools.set(event.toolName, (this.tools.get(event.toolName) ?? 0) + 1);
-        }
-        this.note("tool");
-        break;
-      }
-      case "tool_execution_update": this.note("tool"); break;
-      case "tool_execution_end": {
-        if (typeof event.toolName === "string") {
-          const count = this.tools.get(event.toolName) ?? 0;
-          if (count > 1) this.tools.set(event.toolName, count - 1);
-          else this.tools.delete(event.toolName);
-        }
+      case "tool_execution_start": case "tool_execution_update": case "tool_execution_end":
+        if (!this.tools.accept(event, now)) return false;
         this.note();
         break;
-      }
       default: return false;
     }
-    // Pi needs state transitions, not a progress message for every token.
-    return activity !== this.activity || currentTool !== this.currentTool || turns !== this.accumulated?.turns;
+    if (activity !== this.activity) {
+      this.since = now;
+      this.updated = undefined;
+    }
+    if (event.type === "message_update") this.updated = now;
+    if (activity !== this.activity || turns !== this.accumulated?.turns ||
+      event.type === "tool_execution_start" || event.type === "tool_execution_end" ||
+      (current && previousUpdate === undefined && current.updatedAt !== undefined)) return "transition";
+    return event.type === "tool_execution_update" || event.type === "message_update" ? "update" : false;
   }
 
   private visible(): string {
@@ -228,7 +234,6 @@ export class ChildEvents {
     this.blocks.clear();
     this.streamBytes = 0;
     this.streamTruncated = false;
-    this.tools.clear();
     this._activity = undefined;
 
     let status: ChildStatus;

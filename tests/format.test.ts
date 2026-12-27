@@ -97,13 +97,50 @@ test("stream reduces to final answer, excludes tool narration, and aggregates us
   expect(outcome.usage?.turns).toBe(1);
 });
 
-test("stream progress tracks activity changes, not each text delta", () => {
+test("transitions are distinct from streaming activity and empty shell updates", () => {
   const events = new ChildEvents();
   const delta = { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x" } } as const;
-  expect(events.accept(delta as any)).toBe(true);
-  expect(events.accept(delta as any)).toBe(false);
-  expect(events.accept({ type: "tool_execution_start", toolName: "read" } as any)).toBe(true);
-  expect(events.accept({ type: "tool_execution_update", toolName: "read" } as any)).toBe(false);
+  expect(events.accept(delta as any, 100)).toBe("transition");
+  expect(events.accept(delta as any, 120)).toBe("update");
+  expect(events.progress).toMatchObject({ activity: "text", activityStartedAt: 100, lastUpdateAt: 120 });
+  const call = { toolCallId: "b", toolName: "bash", args: {} };
+  expect(events.accept({ type: "tool_execution_start", ...call }, 200)).toBe("transition");
+  const update = { type: "tool_execution_update", ...call } as const;
+  expect(events.accept({ ...update, partialResult: { content: [] } }, 210)).toBe(false);
+  expect(events.progress.lastUpdateAt).toBeUndefined();
+  const output = { ...update, partialResult: { content: [{ type: "text", text: "ok" }] } };
+  expect(events.accept(output, 300)).toBe("transition");
+  expect(events.accept(output, 400)).toBe("update");
+  expect(events.progress).toMatchObject({ activityStartedAt: 200, lastUpdateAt: 400 });
+});
+
+test("same-name concurrent calls keep their own clocks; quiet is not a timeout", () => {
+  const events = new ChildEvents();
+  const a = { toolCallId: "a", toolName: "bash", args: { command: "a" } };
+  const b = { ...a, toolCallId: "b", args: { command: "b" } };
+  events.accept({ ...a, type: "tool_execution_start" }, 1000);
+  events.accept({ ...b, type: "tool_execution_start" }, 2000);
+  events.accept({ ...a, type: "tool_execution_update", partialResult: { content: [{ type: "text", text: "a" }] } }, 3000);
+  const row = () => baseResult({ status: "running", startedAt: 0, finishedAt: undefined, ...events.progress });
+  expect(summaryLine(row(), 4000)).toContain("tool (bash +1) 2s · no output");
+  events.accept({ ...b, type: "tool_execution_end", result: {}, isError: false }, 5000);
+  expect(summaryLine(row(), 6000)).toContain("tool (bash) 5s · last output 3s ago");
+  expect(summaryLine(row(), 123000)).toContain("[running] · tool (bash) 2m 2s · quiet for 2m 0s");
+  const cancelled = { ...row(), status: "cancelled" as const, interruptedAt: 6000, finishedAt: 9000 };
+  expect(summaryLine(cancelled, 999000)).toContain("last: tool (bash) 5s · last output 3s before cancellation");
+});
+
+test("recent tool previews are bounded and hide likely credentials", () => {
+  const events = new ChildEvents();
+  for (let i = 0; i < 10; i++) {
+    const call = { toolCallId: String(i), toolName: "bash", args: { command: "API_KEY=hidden build" } };
+    events.accept({ ...call, type: "tool_execution_start" }, i);
+    events.accept({ ...call, type: "tool_execution_update",
+      partialResult: { content: [{ type: "text", text: "Bearer hidden" }] } }, i);
+    events.accept({ ...call, type: "tool_execution_end", result: {}, isError: false }, i);
+  }
+  expect(events.tools.steps).toHaveLength(6);
+  expect(events.tools.steps[0]).toMatchObject({ startedAt: 4, preview: "[redacted]", tail: "[redacted]" });
 });
 
 test("streaming buffers stay bounded for noisy children and capture message model", () => {

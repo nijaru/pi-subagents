@@ -74,6 +74,32 @@ test("idle background sends a follow-up; status lists summaries or one full repo
   expect((await h.control("status", id)).details.results[0]?.output).toBe("Answer: task");
 });
 
+test("local inspection shows bounded shell activity; cancellation freezes only timings in the report", async () => {
+  await using h = harness(true);
+  const updates: Result[] = [];
+  const pending = h.launch({}, "tui", update => updates.push(update));
+  await h.session.started.promise;
+  const id = updates.at(-1)!.details.results[0]!.id;
+  const call = { toolCallId: "shell", toolName: "bash", args: { command: "make private-target" } };
+  h.session.emit({ ...call, type: "tool_execution_start" });
+  for (let i = 0; i < 100; i++) {
+    h.session.emit({ ...call, type: "tool_execution_update",
+      partialResult: { content: [{ type: "text", text: `\x1b[31mprivate-line-${i}\x1b[0m` }] } });
+  }
+  expect(updates.filter(r => r.details.results[0]?.currentTool)).toHaveLength(2);
+  await h.command(id);
+  expect(h.notices.at(-1)).toContain("make private-target");
+  expect(h.notices.at(-1)).toContain("private-line-99");
+  expect(h.notices.at(-1)).not.toContain("\x1b");
+  const status = await h.control("status", id);
+  const stop = await h.control("stop", id);
+  const result = await pending;
+  expect(result.details.results[0]).toMatchObject({ status: "cancelled", currentTool: "bash",
+    lastUpdateAt: expect.any(Number), interruptedAt: expect.any(Number) });
+  expect(stop.content[0]!.text).toContain("before cancellation");
+  expect(JSON.stringify([status, stop, result, updates])).not.toContain("private-");
+});
+
 test("models, steer and stop never launch a session", async () => {
   await using h = harness(true);
   expect((await h.control("models")).content[0]!.text).toContain("fixture/model (off)");

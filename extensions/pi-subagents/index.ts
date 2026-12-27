@@ -7,8 +7,8 @@ import { SubagentManager } from "./manager.ts";
 import {
   ControlParamsSchema, SubagentParamsSchema, resolveLaunch, validateControl,
 } from "./params.ts";
-import { renderChildCall, renderChildNotice, renderChildResult, stripTerminalControls } from "./render.ts";
-import { failed, type ChildResult } from "./types.ts";
+import { renderChildCall, renderChildNotice, renderChildResult, renderDelegation, stripTerminalControls, toolRows } from "./render.ts";
+import { failed, type ChildResult, type SubagentDetails } from "./types.ts";
 
 function checkParams(schema: typeof SubagentParamsSchema | typeof ControlParamsSchema, params: unknown): void {
   if (Check(schema, params)) return;
@@ -19,7 +19,7 @@ function checkParams(schema: typeof SubagentParamsSchema | typeof ControlParamsS
 function toolResult(results: ChildResult[], text: string, isError = results.some(failed)) {
   return {
     content: [{ type: "text" as const, text }],
-    details: { results },
+    details: { results } satisfies SubagentDetails,
     isError,
   };
 }
@@ -121,7 +121,7 @@ export default function (pi: ExtensionAPI) {
       return toolResult([result], reportText(result));
     },
     renderCall: renderChildCall,
-    renderResult: renderChildResult,
+    renderResult: (result, options, _theme, context) => renderDelegation(manager, result, options, context),
   });
 
   pi.registerTool({
@@ -172,7 +172,9 @@ export default function (pi: ExtensionAPI) {
             const result = await manager.stop(id);
             notify(reportText(result));
           } else {
-            notify(reportText(manager.inspect(action)));
+            const result = manager.inspect(action);
+            const rows = toolRows(manager.steps(action), result.interruptedAt ?? result.finishedAt);
+            notify([reportText(result), ...rows].join("\n"));
           }
         } catch (error) {
           ctx.ui.notify(stripTerminalControls(error instanceof Error ? error.message : String(error)), "error");

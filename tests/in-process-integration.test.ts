@@ -13,7 +13,7 @@ interface RequestBody {
   tools?: { function: { name: string } }[];
 }
 
-function fixture(mode: "hold" | "reply" | "length" | "invalid" | "text" = "text") {
+function fixture(mode: "hold" | "reply" | "length" | "invalid" | "bash" | "text" = "text") {
   const requests: RequestBody[] = [];
   const received = Promise.withResolvers<void>();
   const disconnected = Promise.withResolvers<void>();
@@ -33,9 +33,10 @@ function fixture(mode: "hold" | "reply" | "length" | "invalid" | "text" = "text"
         usage: finish_reason ? { prompt_tokens: 17, completion_tokens: 4, total_tokens: 21 } : undefined,
       })}\n\n`;
       const structured = mode === "reply" || mode === "length" || mode === "invalid";
-      const call = structured && requests.length === 1;
+      const call = (structured || mode === "bash") && requests.length === 1;
       const delta = call ? { tool_calls: [{ index: 0, id: "call_reply", type: "function",
-        function: { name: "reply", arguments: mode === "invalid" ? "{}" : '{"ok":true}' } }] }
+        function: mode === "bash" ? { name: "bash", arguments: JSON.stringify({ command: "printf shell-sentinel" }) }
+          : { name: "reply", arguments: mode === "invalid" ? "{}" : '{"ok":true}' } }] }
         : { content: structured && requests.length === 2 ? "" : `Reply ${requests.length}` };
       const finish = call ? "tool_calls" : mode === "length" ? "length" : "stop";
       return new Response(chunk({ role: "assistant", ...delta }, null) + chunk({}, finish) + "data: [DONE]\n\n", {
@@ -85,6 +86,20 @@ test("fresh SDK session completes with read defaults and no parent history", asy
   expect(h.requests).toHaveLength(1);
   expect(JSON.stringify(h.requests[0]!.messages)).not.toMatch(/private parent|PARENT_SYSTEM_SENTINEL/);
   expect(h.requests[0]!.tools?.map(t => t.function.name).sort()).toEqual(["find", "grep", "ls", "read"]);
+});
+
+test("actual bash updates reach the local inspector but not serialized progress or reports", async () => {
+  await using h = fixture("bash");
+  const updates: unknown[] = [];
+  const run = h.manager.start(resolveLaunch({ prompt: "run", tools: ["bash"] }, [], h.ctx),
+    undefined, progress => updates.push(progress));
+  const result = await run.done;
+  expect(result.status).toBe("completed");
+  expect(updates).toContainEqual(expect.objectContaining({ currentTool: "bash", lastUpdateAt: expect.any(Number) }));
+  expect(h.manager.steps(run.handle)).toMatchObject([{ name: "bash", tail: "shell-sentinel", failed: false }]);
+  expect(JSON.stringify([updates, result, h.manager.inspect(run.handle)])).not.toContain("shell-sentinel");
+  h.manager.pruneFinished();
+  expect(h.manager.steps(run.handle)).toEqual([]);
 });
 
 const structuredTask = { prompt: "check", tools: [], schema: {

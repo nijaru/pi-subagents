@@ -22,7 +22,7 @@ Use **`fork: true`** when the evidence is already in the conversation. The child
 {"fork":true,"tools":["read","grep"],"prompt":"Check the proposed fix above against the other parser entry points."}
 ```
 
-Calls **block by default** and return the finished report. Progress shows activity, elapsed time and available token counts, not partial answers or tool arguments. For independent results needed together, emit up to four blocking calls in one assistant message. Give concurrent writers separate worktrees, including the parent if it's editing too.
+Calls **block by default** and return the finished report. For independent results needed together, emit up to four blocking calls in one assistant message. Give concurrent writers separate worktrees, including the parent if it's editing too.
 
 Use **`background: true`** in a live session when the parent has other work to do. Print and JSON modes reject background calls before launch.
 
@@ -58,7 +58,13 @@ Only `subagent` launches a run. Use `subagent_control` for these actions:
 
 Steering doesn't interrupt a provider request or tool batch. `queued` doesn’t guarantee delivery. `handled` means an extension consumed the correction without queuing it. Don't resend blindly.
 
-For human control, `/subagents` lists runs, `/subagents sa-42` shows one report, and `/subagents stop sa-42` cancels a run. `/subagents clear` drops finished reports, pending notifications and their resume capability.
+### Watch a run
+
+Blocking calls show the current activity, its duration and the last observed update separately from the run's elapsed time, turns and tokens. The TUI clock advances even when a tool is silent. After two minutes without shell output, **quiet** describes the command, not a hang or timeout. With parallel tools, the clock follows the newest active call and `+N` counts the others.
+
+Expand a running call in Pi or use `/subagents sa-42` to inspect up to six recent tools, including short command or path previews and the last line of shell output. These previews stay in memory and aren't included in parent progress, reports or model-facing status. Likely credentials are masked on a best-effort basis; previews can still contain sensitive data.
+
+`/subagents` lists runs. `/subagents stop sa-42` cancels one; the report records activity at cancellation, before cleanup. `/subagents clear` drops finished reports, previews, pending notifications and resume capability.
 
 ## Launch options
 

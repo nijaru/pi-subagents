@@ -2,8 +2,10 @@
 import { stripVTControlCharacters } from "node:util";
 import type { AgentToolResult, MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, type Component } from "@earendil-works/pi-tui";
-import { summaryLine, utf8Prefix } from "./format.ts";
-import type { ChildResult, SubagentDetails } from "./types.ts";
+import type { SubagentManager } from "./manager.ts";
+import type { ToolStep } from "./tool-activity.ts";
+import { activityText, formatElapsed, summaryLine, turnCount, utf8Prefix } from "./format.ts";
+import type { ChildResult } from "./types.ts";
 
 export function stripTerminalControls(value: string): string {
   return stripVTControlCharacters(value).replace(/[^\P{Cc}\t\n]/gu, "").replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "");
@@ -39,7 +41,48 @@ export function renderChildCall(args: Record<string, unknown>, theme: Theme): Co
   return lines([theme.fg("toolTitle", `${name}${label}${id}`)]);
 }
 
-export function renderChildResult(result: AgentToolResult<SubagentDetails>, { expanded }: { expanded: boolean }): Component {
+/** Local-only previews. Do not attach these to tool results or notifications. */
+export function toolRows(steps: readonly ToolStep[], stoppedAt?: number): string[] {
+  const now = stoppedAt ?? Date.now();
+  return steps.flatMap(step => {
+    const end = step.finishedAt;
+    const mark = end === undefined ? (stoppedAt === undefined ? "…" : "–") : step.failed ? "×" : "✓";
+    const time = formatElapsed(Math.max(0, (end ?? now) - step.startedAt));
+    const row = `${mark} ${oneLine(step.name)} · ${time}${step.preview ? " · " + oneLine(step.preview) : ""}`;
+    const tail = step.tail && oneLine(step.tail);
+    return tail ? [row, `  ↳ ${tail}`] : [row];
+  });
+}
+
+export function renderDelegation(manager: SubagentManager, result: AgentToolResult<unknown>,
+  options: { expanded: boolean; isPartial: boolean }, context: { state: { ticking?: boolean }; invalidate(): void }): Component {
+  const child = resultsFrom(result.details)[0];
+  const run = options.isPartial && child ? manager.live(child.id) : undefined;
+  if (!run) return renderChildResult(result, options);
+
+  // Redraw only this live row. Silence must not generate SDK events or refresh lastUpdateAt.
+  if (!context.state.ticking) {
+    context.state.ticking = true;
+    const clock = setInterval(context.invalidate, 1000);
+    clock.unref();
+    void run.done.then(() => clearInterval(clock), () => clearInterval(clock));
+  }
+  const current = run.snapshot();
+  const { usage } = current;
+  const rows = [
+    oneLine([current.id, activityText(current) || "starting"].join(" · ")),
+    [
+      `${formatElapsed(Math.max(0, Date.now() - current.startedAt))} elapsed`,
+      usage?.turns && turnCount(usage.turns),
+      usage?.totalTokens && `${usage.totalTokens.toLocaleString("en-US")} tok`,
+      current.model && oneLine(current.model),
+    ].filter(Boolean).join(" · "),
+  ];
+  if (options.expanded) rows.push(...toolRows(run.steps));
+  return lines(rows);
+}
+
+export function renderChildResult(result: AgentToolResult<unknown>, { expanded }: { expanded: boolean }): Component {
   const content: unknown = result.content;
   const entry = Array.isArray(content) ? content[0] : undefined;
   const rawText = entry?.type === "text" && typeof entry.text === "string" ? entry.text

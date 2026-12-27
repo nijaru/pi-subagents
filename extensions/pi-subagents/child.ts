@@ -2,7 +2,7 @@
 import type { AgentSessionEvent, SessionManager } from "@earendil-works/pi-coding-agent";
 import { ChildEvents, type ChildEnd } from "./events.ts";
 import { boundedError, finalizeOutput } from "./format.ts";
-import type { ChildResult, ChildTask } from "./types.ts";
+import type { ChildProgress, ChildResult, ChildTask } from "./types.ts";
 
 export interface AgentSessionLike {
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
@@ -26,6 +26,8 @@ export class ChildRun {
   private readonly startedAt = Date.now();
   private startedPrompt = false;
   private end?: ChildEnd;
+  private interruption?: ChildProgress & { interruptedAt: number };
+  private pendingProgress?: ReturnType<typeof setTimeout>;
   private session?: AgentSessionLike;
   private effectiveModel?: string;
   private effectiveThinking?: ChildTask["thinking"];
@@ -59,17 +61,21 @@ export class ChildRun {
     };
   }
 
+  get steps() { return this.events.tools.steps; }
+
   snapshot(): ChildResult {
-    const { activity, currentTool, usageSnapshot } = this.events;
+    const { usageSnapshot } = this.events;
     return {
       ...this.metadata(), status: "running",
-      ...(activity ? { activity } : {}),
-      ...(currentTool ? { currentTool } : {}),
+      ...this.events.progress,
       ...(usageSnapshot ? { usage: usageSnapshot } : {}),
     };
   }
 
   private progress(): void {
+    clearTimeout(this.pendingProgress);
+    this.pendingProgress = undefined;
+    if (this.end) return;
     try { this.options.onProgress?.(this.snapshot()); } catch { /* UI failures cannot end child work. */ }
   }
 
@@ -77,9 +83,14 @@ export class ChildRun {
     try { await this.session?.abort(); } catch { /* Still join the prompt and dispose the session. */ }
   }
 
+  private markCancelled(message?: string): void {
+    this.interruption = { ...this.events.progress, interruptedAt: Date.now() };
+    this.end = { kind: "cancelled", message };
+  }
+
   cancel(): void {
     if (this.end) return;
-    this.end = { kind: "cancelled" };
+    this.markCancelled();
     this.readiness.resolve();
     void this.abort();
   }
@@ -128,10 +139,14 @@ export class ChildRun {
         return;
       }
       if (event.type === "agent_settled" && event.aborted) {
-        this.end = { kind: "cancelled", message: "Child aborted." };
+        this.markCancelled("Child aborted.");
         return;
       }
-      if (this.events.accept(event)) this.progress();
+      const change = this.events.accept(event);
+      if (change === "transition") this.progress();
+      else if (change && this.options.onProgress && !this.pendingProgress) {
+        this.pendingProgress = setTimeout(() => this.progress(), 1000);
+      }
     } catch (error) {
       this.fail(error);
       void this.abort();
@@ -161,6 +176,7 @@ export class ChildRun {
     } catch (error) {
       this.fail(error);
     } finally {
+      clearTimeout(this.pendingProgress);
       this.end ??= { kind: "settled" };
       this.readiness.resolve();
       const session = this.session;
@@ -172,6 +188,7 @@ export class ChildRun {
     const outcome = this.events.finish(this.end, this.task.schema ? reply ?? null : undefined);
     return {
       ...this.metadata(), status: outcome.status, finishedAt: Date.now(),
+      ...this.interruption,
       ...finalizeOutput(outcome.output, this.handle),
       ...(outcome.error ? { error: boundedError(outcome.error) } : {}),
       ...(outcome.usage ? { usage: outcome.usage } : {}),

@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { SubagentManager } from "../extensions/pi-subagents/manager.ts";
+import { renderDelegation } from "../extensions/pi-subagents/render.ts";
 import type { ChildResult, ChildTask } from "../extensions/pi-subagents/types.ts";
 import { assistant, FakeSession } from "./fixtures/session.ts";
 
@@ -96,6 +97,42 @@ test("prompt preflight rejection restores the prior tip and releases steering wa
   expect((await h.manager.start({ ...follow, prompt: "retry" }).done).status).toBe("completed");
   expect(h.calls[2]!.history).toBe(h.calls[0]!.history);
   expect(h.calls[2]!.task.tools).toEqual(["read"]);
+});
+
+test("a quiet TUI row redraws without parent events and stops its clock on disposal", async () => {
+  await using h = harness();
+  const updates: ChildResult[] = [];
+  const run = h.manager.start({ ...fresh, prompt: "hold" }, undefined, result => updates.push(result));
+  await h.manager.steer(run.handle, "wait");
+  const session = h.calls[0]!.session;
+  session.emit({ type: "tool_execution_start", toolCallId: "b", toolName: "bash", args: { command: "make test" } });
+  const count = updates.length;
+  const latest = updates.at(-1)!;
+  const result = { content: [], details: { results: [latest] } };
+  const interval = spyOn(globalThis, "setInterval");
+  const clear = spyOn(globalThis, "clearInterval");
+  const now = spyOn(Date, "now");
+  try {
+    const ctx = { state: {}, invalidate() { rows = draw(true); } };
+    const draw = (expanded: boolean) => renderDelegation(h.manager, result, { expanded, isPartial: true }, ctx).render(80).join("\n");
+    let rows = draw(false);
+    expect(rows).toContain("no output");
+    expect(rows).not.toContain("make test");
+    now.mockReturnValue(latest.activityStartedAt! + 120000);
+    expect(interval).toHaveBeenCalledTimes(1);
+    const tick = interval.mock.calls[0]![0] as () => void;
+    tick();
+    expect(rows).toContain("quiet for 2m 0s");
+    expect(rows).toContain("make test");
+    expect(interval).toHaveBeenCalledTimes(1);
+    expect(updates).toHaveLength(count);
+    await h.manager.stop(run.handle);
+    expect(clear).toHaveBeenCalledWith(interval.mock.results[0]!.value);
+  } finally {
+    now.mockRestore();
+    interval.mockRestore();
+    clear.mockRestore();
+  }
 });
 
 test("abort drains final usage without progress or changing cancellation", async () => {
