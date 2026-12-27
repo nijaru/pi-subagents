@@ -62,6 +62,7 @@ test("fresh defaults are independent of active tools; forks inherit only non-del
   expect(selectTools(undefined, ["subagent"], [], true)).toEqual([]);
   expect(selectTools(["read", "other"], active, ["other"], true)).toEqual(["read", "other"]);
   expect(selectTools([], active, [])).toEqual([]);
+  expect(selectTools(["powershell"], [], [])).toEqual(["powershell"]);
   for (const name of ["subagent", "subagent_control"]) {
     expect(() => selectTools([name], active, [])).toThrow("leaves");
   }
@@ -85,6 +86,10 @@ test("fork closes only dangling calls in a linked copy of the current branch", (
   const leaf = parent.appendMessage({ role: "toolResult", toolCallId: "b", toolName: "read", content: [], isError: false, timestamp: 1 });
   const entries = buildForkEntries(ctx);
   expect(entries).toHaveLength(5);
+  const child = SessionManager.inMemory(ctx.cwd, undefined, entries);
+  expect(child.getHeader()?.parentSession).toBe(parent.getSessionId());
+  expect(child.getSessionId()).not.toBe(parent.getSessionId());
+  expect(buildForkEntries(ctx)[0]!.id).not.toBe(child.getSessionId());
   expect(entries[3]).toMatchObject({ parentId: leaf, message: { role: "toolResult", toolCallId: "a" } });
   expect(entries[4]).toMatchObject({ parentId: entries[3]!.id, message: { role: "toolResult", toolCallId: "c" } });
   expect(parent.getBranch()).toHaveLength(2);

@@ -147,8 +147,8 @@ export default function (pi: ExtensionAPI) {
         const result = await manager.stop(id!);
         return toolResult([result], reportText(result), false);
       }
-      const result = await manager.steer(id!, params.message!, signal);
-      return toolResult([result], `Steering queued for ${result.id}.`, false);
+      const { result, disposition } = await manager.steer(id!, params.message!, signal);
+      return toolResult([result], `Steering ${disposition} for ${result.id}.`, false);
     },
     renderCall: renderChildCall,
     renderResult: renderChildResult,
@@ -161,7 +161,7 @@ export default function (pi: ExtensionAPI) {
       const notify = (text: string) => ctx.ui.notify(stripTerminalControls(text), "info");
       if (action === "clear" && !id) {
         const removed = manager.pruneFinished();
-        ctx.ui.notify(`Cleared ${removed} finished child${removed === 1 ? "" : "es"}.`, "info");
+        ctx.ui.notify(`Cleared ${removed} finished child${removed === 1 ? "" : "ren"}.`, "info");
         return;
       }
       const inspect = /^sa-\d+$/.test(action) && !id;

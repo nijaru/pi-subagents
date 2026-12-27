@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { SubagentManager } from "../extensions/pi-subagents/manager.ts";
 import { resolveLaunch, type SubagentParams } from "../extensions/pi-subagents/params.ts";
 import { SubagentRuntime } from "../extensions/pi-subagents/runtime.ts";
@@ -42,7 +42,8 @@ function fixture(hold = false) {
   const previous = Object.keys(env).map(key => [key, process.env[key]] as const);
   writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
     baseUrl: `http://127.0.0.1:${server.port}/v1`, api: "openai-completions", apiKey: "test-only",
-    models: [{ id: "model", contextWindow: 128000, maxTokens: 1024 }],
+    models: [{ id: "model", contextWindow: 128000, maxTokens: 1024 },
+      { id: "reasoner", reasoning: true, contextWindow: 128000, maxTokens: 1024 }],
   } } }));
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ transport: "sse", cacheWarming: "off", retry: { enabled: false } }));
   Object.assign(process.env, env);
@@ -53,7 +54,7 @@ function fixture(hold = false) {
     resolveLaunch(params, ["subagent", "read", "subagent_control"], ctx), signal,
   );
   return {
-    dir, ctx, start, requests, runtime, received: received.promise, disconnected: disconnected.promise,
+    dir, ctx, start, manager, requests, runtime, received: received.promise, disconnected: disconnected.promise,
     async [Symbol.asyncDispose]() {
       try {
         await manager.close();
@@ -89,7 +90,7 @@ test("fork sends parent prompt, branch and a paired result for the outstanding d
   ] });
   expect(await h.start({ prompt: "child task", fork: true }).done).toMatchObject({ status: "completed", forked: true });
   const { messages, tools } = h.requests[0]!;
-  expect(JSON.stringify(messages[0])).toContain("PARENT_SYSTEM_SENTINEL");
+  expect(messages[0]!.content).toBe("PARENT_SYSTEM_SENTINEL");
   expect(JSON.stringify(messages.at(-4))).toContain("parent question");
   expect(messages.at(-3)).toMatchObject({ role: "assistant", tool_calls: [{ id: "call_pending" }] });
   expect(messages.at(-2)).toMatchObject({ role: "tool", tool_call_id: "call_pending" });
@@ -130,13 +131,106 @@ test("configured SDK child loads a custom tool but excludes delegation extension
     return file;
   });
   writeFileSync(join(h.dir, "settings.json"), JSON.stringify({ extensions }));
-  const { session } = await h.runtime.createSession({
-    id: "leaf", cwd: h.dir, model: "fixture/model", prompt: "test", tools: ["custom"],
+  const { session, shutdown } = await h.runtime.createSession({
+    cwd: h.dir, model: "fixture/model", prompt: "test", tools: ["custom"],
   }, SessionManager.inMemory(h.dir));
   try {
     expect(session.getActiveToolNames()).toContain("custom");
     const names = [...session.getAllTools().map(t => t.name), ...session.getCallableToolNames()];
     expect(names).not.toContain("subagent");
     expect(names).not.toContain("subagent_control");
-  } finally { await session.dispose(); }
+  } finally { await shutdown?.(); await session.dispose(); }
+});
+
+test("model-changing forks use the new model default without breaking branch links", async () => {
+  await using h = fixture();
+  writeFileSync(join(h.dir, "settings.json"), JSON.stringify({ modelThinkingLevels: { "fixture/reasoner": "low" } }));
+  const parent = h.ctx.sessionManager as SessionManager;
+  parent.appendMessage({ role: "user", content: "before", timestamp: 1 });
+  parent.appendThinkingLevelChange("high");
+  parent.appendMessage(assistant("after"));
+  const result = await h.start({ fork: true, model: "fixture/reasoner", prompt: "continue" }).done;
+  expect(result).toMatchObject({ status: "completed", thinking: "low" });
+  expect(JSON.stringify(h.requests[0]!.messages)).toMatch(/before.*after.*continue/);
+  expect(parent.buildSessionContext().thinkingLevel).toBe("high");
+});
+
+test("session_start registers tools headlessly; shutdown runs on success and missing tools", async () => {
+  await using h = fixture();
+  const extension = join(h.dir, "dynamic.js");
+  const log = join(h.dir, "lifecycle");
+  writeFileSync(extension, `import { appendFileSync } from 'node:fs';
+    export default pi => {
+      pi.on('session_start', async (_, ctx) => {
+        const {ui} = ctx;
+        ui.notify('ignored'); ui.setStatus('test', 'ignored');
+        if (ctx.hasUI || ctx.mode !== 'print' || await ui.confirm('a','b') || await ui.select('a',['b']) ||
+            await ui.editor('a') || await ui.input('a')) return;
+        pi.registerTool({name:'dynamic', label:'dynamic', description:'fixture', parameters:{type:'object',properties:{}},
+          execute: async () => ({content:[]})});
+      });
+      pi.on('session_shutdown', (event, ctx) => appendFileSync(${JSON.stringify(log)}, ctx.mode + ':' + event.reason + ';'));
+    }`);
+  writeFileSync(join(h.dir, "settings.json"), JSON.stringify({ extensions: [extension] }));
+  const run = (tool: string) => h.manager.start({ cwd: h.dir, model: "fixture/model", prompt: "test", tools: [tool], background: false }).done;
+  expect(await run("dynamic")).toMatchObject({ status: "completed" });
+  expect(h.requests[0]!.tools?.map(t => t.function.name)).toEqual(["dynamic"]);
+  expect(await run("absent")).toMatchObject({ status: "failed", error: expect.stringContaining("absent") });
+  expect(await run("powershell")).toMatchObject({ status: "completed" });
+  expect(h.requests).toHaveLength(2);
+  expect(readFileSync(log, "utf8")).toBe("print:quit;print:quit;");
+});
+
+test.each(["direct", "codemode"])("builtin MCP waits for %s tool discovery", async exposure => {
+  await using h = fixture();
+  const server = join(h.dir, "server.cjs");
+  writeFileSync(server, `require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const {method, id, params} = JSON.parse(line);
+    if (id === undefined) return;
+    const result = method === 'initialize' ? {protocolVersion:params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name:'demo',version:'1'}} :
+      {tools:[{name:'echo',description:'echo',inputSchema:{type:'object', properties:{}}}]};
+    console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
+  });`);
+  writeFileSync(join(h.dir, "mcp.json"), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [server], exposure } } }));
+  const result = await h.manager.start({ cwd: h.dir, model: "fixture/model", prompt: "test", tools: ["mcp__demo__echo"], background: false }).done;
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe("completed");
+  expect(h.requests[0]!.tools?.map(t => t.function.name)).toEqual(["mcp__demo__echo"]);
+});
+
+test("provider sync replaces stale config and removes only mirrored providers", async () => {
+  await using _fixture = fixture();
+  const parent = await ModelRuntime.create();
+  const child = await ModelRuntime.create();
+  const runtime = new SubagentRuntime(child);
+  try {
+    const registry = new ModelRegistry(parent);
+    child.registerProvider("local", { apiKey: "local-only" });
+    parent.registerProvider("mirror", { apiKey: "first", headers: { old: "obsolete" } });
+    await runtime.syncProviders(registry);
+    expect(child.getRegisteredProviderConfig("mirror")?.apiKey).toBe("first");
+    parent.unregisterProvider("mirror");
+    parent.registerProvider("mirror", { apiKey: "second" });
+    await runtime.syncProviders(registry);
+    expect(child.getRegisteredProviderConfig("mirror")).toEqual({ apiKey: "second" });
+    parent.unregisterProvider("mirror");
+    await runtime.syncProviders(registry);
+    expect(child.getRegisteredProviderIds()).toEqual(["local"]);
+  } finally { await runtime.dispose(); await parent.dispose(); await child.dispose(); }
+});
+
+test("workspace LRU refreshes hot entries and evicts cold discovery", async () => {
+  await using h = fixture();
+  const open = async (i: number) => {
+    const cwd = join(h.dir, String(i));
+    mkdirSync(cwd, { recursive: true });
+    const { session } = await h.runtime.createSession({ cwd, model: "fixture/model", prompt: "test", tools: [] }, SessionManager.inMemory(cwd));
+    try { return session.systemPrompt; } finally { await session.dispose(); }
+  };
+  for (let i = 0; i < 16; i++) await open(i);
+  for (const i of [0, 1]) writeFileSync(join(h.dir, String(i), "AGENTS.md"), "NEW_CONTEXT");
+  await open(0);
+  await open(16);
+  expect(await open(0)).not.toContain("NEW_CONTEXT");
+  expect(await open(1)).toContain("NEW_CONTEXT");
 });

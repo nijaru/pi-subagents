@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { SubagentManager } from "../extensions/pi-subagents/manager.ts";
 import type { ChildResult, ChildTask } from "../extensions/pi-subagents/types.ts";
-import { FakeSession } from "./fixtures/session.ts";
+import { assistant, FakeSession } from "./fixtures/session.ts";
 
 const fresh = { cwd: process.cwd(), tools: ["read"], prompt: "first", background: false };
 const background = { ...fresh, background: true };
@@ -14,6 +14,7 @@ function harness(onBackgroundResults?: (results: ChildResult[]) => void) {
     async createSession(task, history) {
       if (task.model === "bad/model") throw new Error("unknown model");
       const session = new FakeSession(task.prompt === "hold");
+      if (task.prompt === "preflight") session.prompt = async () => { throw new Error("auth preflight failed"); };
       calls.push({ task, history, session });
       return { session, model: task.model ?? "fixture/model", thinking: task.thinking ?? "low" };
     },
@@ -71,6 +72,38 @@ test("creation failure restores the previous tip without inheriting failed overr
   expect((await h.manager.start(follow).done).status).toBe("completed");
   expect(h.calls[1]!.history).toBe(h.calls[0]!.history);
   expect(h.calls[1]!.task).toMatchObject({ tools: ["read"], model: "fixture/model", thinking: "low" });
+});
+
+test("prompt preflight rejection restores the prior tip and releases steering waiters", async () => {
+  await using h = harness();
+  const first = await h.manager.start(fresh).done;
+  expect(h.calls[0]!.task).not.toHaveProperty("id");
+  const follow = { background: false, resume: first.id };
+  const run = h.manager.start({ ...follow, prompt: "preflight", tools: [] });
+  await expect(h.manager.steer(run.handle, "wait")).rejects.toThrow("no longer running");
+  expect(await run.done).toMatchObject({ status: "failed", error: "auth preflight failed" });
+  expect(h.manager.inspect(first.id).resumable).toBe(true);
+  expect(h.manager.inspect(first.id).continuedBy).toBeUndefined();
+  expect((await h.manager.start({ ...follow, prompt: "retry" }).done).status).toBe("completed");
+  expect(h.calls[2]!.history).toBe(h.calls[0]!.history);
+  expect(h.calls[2]!.task.tools).toEqual(["read"]);
+});
+
+test("abort drains final usage without progress or changing cancellation", async () => {
+  await using h = harness();
+  const progress: ChildResult[] = [];
+  const run = h.manager.start({ ...fresh, prompt: "hold" }, undefined, result => progress.push(result));
+  await h.manager.steer(run.handle, "wait");
+  const { session } = h.calls[0]!;
+  const before = progress.length;
+  const stopping = h.manager.stop(run.handle);
+  const message = assistant("final");
+  session.emit({ type: "message_end", message });
+  session.emit({ type: "compaction_end", result: { usage: message.usage } } as any);
+  session.emit({ type: "entry_appended", entry: { type: "usage", usage: message.usage } } as any);
+  expect(await stopping).toMatchObject({ status: "cancelled", usage: { turns: 2, totalTokens: 20 } });
+  expect(progress).toHaveLength(before);
+  expect(h.usage.map(r => r.usage?.totalTokens)).toEqual([20]);
 });
 
 test("steer waits for readiness; stop joins disposal and claims the report", async () => {

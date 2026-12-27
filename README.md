@@ -53,10 +53,10 @@ Only `subagent` launches a run. Use `subagent_control` for these actions:
 | `{"action":"models"}` | Show the parent model and effort, plus scoped or available models and supported thinking levels. |
 | `{"action":"status"}` | List active and retained runs without their answers. |
 | `{"action":"status","id":"sa-42"}` | Inspect progress or recover one report. |
-| `{"action":"steer","id":"sa-42","message":"Include the reconnect path."}` | Queue a correction for a running child. If it finished, nothing starts. |
+| `{"action":"steer","id":"sa-42","message":"Include the reconnect path."}` | Send a correction to a running child. If it finished, nothing starts. |
 | `{"action":"stop","id":"sa-42"}` | Cancel, wait for disposal and return the report instead of a pending notification. Safe to repeat. |
 
-Steering doesn't interrupt a provider request or tool batch. Acknowledgement means queued, not delivered. Don't resend blindly.
+Steering doesn't interrupt a provider request or tool batch. `queued` doesn’t guarantee delivery. `handled` means an extension consumed the correction without queuing it. Don't resend blindly.
 
 For human control, `/subagents` lists runs, `/subagents sa-42` shows one report, and `/subagents stop sa-42` cancels a run. `/subagents clear` drops finished reports, pending notifications and their resume capability.
 
@@ -76,7 +76,7 @@ For human control, `/subagents` lists runs, `/subagents sa-42` shows one report,
 
 ## Execution and recovery
 
-Children use Pi's `createAgentSession` SDK in the parent process. They share the environment and credentials. Project trust comes from the parent. Built-in tools and reasoning-only tasks skip extension and MCP loading. Custom tools use configured workspace resources; parent-only tools may not exist there. **Tool selection isn't a sandbox.**
+Children use Pi's `createAgentSession` SDK in the parent process. They share the environment and credentials. Project trust comes from the parent. Built-in tools and reasoning-only tasks skip extension and MCP loading. Custom tools load workspace extensions without interactive dialogs. Requesting MCP tools also starts Pi’s MCP integration. If a requested tool isn’t available in the child workspace, the run fails before prompting. **Tool selection isn't a sandbox.**
 
 - The parent admits four active children and retains the latest 32 finished runs. Eviction also drops pending delivery for that run. Child conversations live in memory; reload, quit or session replacement cancels active runs and discards handles. Reports can still appear in the parent transcript.
 - Parent abort, terminal failure or tree navigation cancels active background work and clears pending notifications. Inspect retained reports with `status`. Cancellation doesn't undo side effects. Check what changed before retrying.

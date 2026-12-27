@@ -159,7 +159,7 @@ export class ChildEvents {
           this.stopReason = message.stopReason === "stop" && Array.isArray(message.content) &&
             message.content.some(block => block?.type === "toolCall") ? "toolUse" : message.stopReason;
           this.errorMessage = boundedError(message.errorMessage);
-          this.messageText = textFromMessage(message);
+          this.messageText = this.stopReason === "toolUse" ? "" : textFromMessage(message);
           this.usage.turns++;
           if (isUsage(message.usage)) addUsage(this.usage, message.usage);
           else if (this.streamingUsage) addUsage(this.usage, this.streamingUsage);

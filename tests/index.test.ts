@@ -78,7 +78,9 @@ test("models, steer and stop never launch a session", async () => {
   await using h = harness(true);
   expect((await h.control("models")).content[0]!.text).toContain("fixture/model (off)");
   const { id } = (await h.launch({ background: true })).details.results[0]!;
-  await h.control("steer", id, "correction");
+  expect((await h.control("steer", id, "correction")).content[0]!.text).toContain("queued");
+  h.session.steer = async () => "handled";
+  expect((await h.control("steer", id, "another")).content[0]!.text).toContain("handled");
   expect(h.session.corrections).toEqual(["correction"]);
   expect((await h.control("stop", id)).details.results[0]?.status).toBe("cancelled");
   expect(h.create).toHaveBeenCalledTimes(1);
@@ -131,6 +133,8 @@ test("/subagents lists, stops, inspects and clears without another model call", 
   expect(h.notices[0]).toContain("1 running");
   expect(h.notices[1]).toContain("[cancelled]");
   expect(h.notices[2]).toEqual(h.notices[1]);
-  expect(h.notices[3]).toContain("Cleared 1");
+  expect(h.notices[3]).toBe("Cleared 1 finished child.");
+  await h.command("clear");
+  expect(h.notices.at(-1)).toBe("Cleared 0 finished children.");
   expect(h.notices[4]).toBe("No retained children.");
 });

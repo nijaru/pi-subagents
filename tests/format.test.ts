@@ -162,6 +162,12 @@ test.each(["toolUse", "stop"])("completed answers exclude tool-use narration (%s
   expect(outcome).toMatchObject({ status: "completed", output: "FINAL" });
 });
 
+test.each(["settled", "cancelled"] as const)("%s without a final answer omits tool narration", kind => {
+  const events = new ChildEvents();
+  events.accept({ type: "message_end", message: { role: "assistant", content: "NARRATION", stopReason: "toolUse" } } as any);
+  expect(events.finish({ kind })).toMatchObject({ status: kind === "settled" ? "failed" : kind, output: "" });
+});
+
 test("render strips terminal controls and summarizes details", () => {
   expect(stripTerminalControls("\u001b[31mred\u001b[0m\u202E")).toBe("red");
   const result = baseResult({ label: "review" });

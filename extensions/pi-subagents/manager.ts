@@ -1,5 +1,5 @@
 /** One handle per execution. Active runs own in-memory sessions; only a conversation's tip can continue it. */
-import { randomInt, randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { SessionManager, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { ChildRun, type SessionHandle } from "./child.ts";
 import { MAX_CONCURRENCY, MAX_RETAINED } from "./limits.ts";
@@ -32,7 +32,6 @@ export class SubagentManager {
 
     const handle = `sa-${this.nextHandle++}`;
     const { prompt, background, ...request } = options;
-    const runSpec = { id: randomUUID(), prompt };
     let sessionManager: SessionManager;
     let settings: ChildSettings;
     let task: ChildTask;
@@ -51,7 +50,7 @@ export class SubagentManager {
         thinking: request.thinking ?? prior.settings.thinking,
         tools: request.tools ? Object.freeze([...request.tools]) : prior.settings.tools,
       };
-      task = { ...settings, ...runSpec, resumedFrom: request.resume };
+      task = { ...settings, prompt, resumedFrom: request.resume };
       // Transfer the conversation before session creation or any progress callback.
       sessionManager = prior.sessionManager;
       delete prior.sessionManager;
@@ -61,7 +60,7 @@ export class SubagentManager {
       const { fork, forkEntries, ...config } = request;
       sessionManager = SessionManager.inMemory(config.cwd, undefined, forkEntries ? [...forkEntries] : undefined);
       settings = { ...config, tools: Object.freeze([...config.tools]) };
-      task = { ...settings, ...runSpec, forked: fork };
+      task = { ...settings, prompt, forked: fork };
     }
 
     const run = new ChildRun(Object.freeze(task), handle, sessionManager, {
@@ -174,14 +173,14 @@ export class SubagentManager {
     return rows;
   }
 
-  async steer(id: string, message: string, signal?: AbortSignal): Promise<ChildResult> {
+  async steer(id: string, message: string, signal?: AbortSignal) {
     const active = this.active.get(id);
     if (!active) {
       if (!this.finished.has(id)) throw this.unknown(id);
       throw new Error(`Child ${id} has finished. No instruction sent. Inspect its report before continuing.`);
     }
-    await active.run.steer(message, signal);
-    return active.run.snapshot();
+    const disposition = await active.run.steer(message, signal);
+    return { result: active.run.snapshot(), disposition };
   }
 
   async stop(id: string): Promise<ChildResult> {

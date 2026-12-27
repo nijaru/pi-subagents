@@ -35,12 +35,13 @@ export class FakeSession implements AgentSessionLike {
     this.listener = listener;
     return () => { this.listener = undefined; };
   }
+  emit(event: AgentSessionEvent) { this.listener?.(event); }
   async prompt(prompt: string) {
     this.started.resolve(prompt);
-    this.listener?.({ type: "message_end", message: assistant(`Answer: ${prompt}`) });
+    this.emit({ type: "message_end", message: assistant(`Answer: ${prompt}`) });
     if (this.hold) await this.release.promise;
   }
-  async steer(message: string) { this.corrections.push(message); }
+  async steer(message: string) { this.corrections.push(message); return "queued"; }
   abort() { this.aborted = true; this.release.resolve(); }
   dispose() { this.disposed = true; }
 }

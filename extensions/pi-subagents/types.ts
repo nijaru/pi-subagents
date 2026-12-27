@@ -30,7 +30,6 @@ export interface ChildSettings {
 }
 
 export interface ChildTask extends ChildSettings {
-  readonly id: string;
   readonly prompt: string;
   readonly forked?: boolean;
   readonly resumedFrom?: string;

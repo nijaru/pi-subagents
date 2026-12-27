@@ -28,7 +28,7 @@ export const SubagentParamsSchema = Type.Object({
 
 export const ControlParamsSchema = Type.Object({
   action: Type.Enum(["status", "models", "steer", "stop"] as const, { type: "string",
-    description: "status lists runs or reads one report. models lists models and thinking levels. steer queues a correction for a running child only. stop cancels and returns its report.",
+    description: "status lists runs or reads one report. models lists models and thinking levels. steer sends a correction for a running child only. stop cancels and returns its report.",
   }),
   id: Type.Optional(Type.String({ description: "Run handle (sa-N). Required for steer and stop." })),
   message: Type.Optional(Type.String({ description: "steer only: correction for the current run, at most 100 KiB UTF-8." })),
@@ -52,7 +52,7 @@ export function selectTools(requested: readonly string[] | undefined, active: re
 export function buildForkEntries(ctx: ExtensionToolContext): FileEntry[] {
   const header = ctx.sessionManager.getHeader();
   const branch = ctx.sessionManager.getBranch();
-  const entries: FileEntry[] = header ? [header, ...branch] : [...branch];
+  const entries: FileEntry[] = header ? [{ ...header, id: randomUUID(), parentSession: header.id }, ...branch] : [...branch];
   const answered = new Set<string>();
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i]!;

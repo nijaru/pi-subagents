@@ -13,12 +13,12 @@ Delegate a deliverable the child can finish without checking back. State what it
 - **Fork:** Add `fork: true` when the evidence is already in your branch. The child inherits the branch, system prompt and active non-delegation tools, including write access if active.
 - **Continue:** `subagent({resume:"sa-42", prompt:"Check CRLF too."})`. Use the latest finished `resumable` handle, then use the new ID next time. Override `label`, `model`, `thinking` or `tools` as needed. Omit `fork` and `cwd`. History lives in memory only.
 
-Explicit `tools` replace defaults. Use `[]` for reasoning only, or include `bash`, `edit` or `write` when needed. Children run in process and can't delegate. Tool lists aren't sandboxes. Check `subagent_control({action:"models"})` for model IDs and supported thinking levels.
+Explicit `tools` replace defaults. Use `[]` for reasoning only, or include `bash`, `powershell`, `edit` or `write` when needed. If a requested tool is missing in the child workspace, startup fails before the prompt. Children run in process and can't delegate. Tool lists aren't sandboxes. Check `subagent_control({action:"models"})` for model IDs and supported thinking levels.
 
 ## Coordinate and verify
 
 Need results together? Send up to four independent blocking calls in one message. Give concurrent writers separate worktrees via `cwd`, yourself included. Use `background: true` only in a live session with other work to do, never in print or JSON mode. Reports arrive automatically. Don't poll or duplicate work.
 
-- **Running:** `subagent_control({action:"steer", id:"sa-42", message:"Include reconnects."})` queues a correction. Use `action:"stop"` with `id` to cancel and get the report.
+- **Running:** `subagent_control({action:"steer", id:"sa-42", message:"Include reconnects."})` sends a correction. `handled` means an extension consumed it instead of queuing it for the model. Use `action:"stop"` with `id` to cancel and get the report.
 - **Missing report:** `subagent_control({action:"status"})` lists active and up to 32 finished runs. Add `id` for one report. Parent abort, final failure or tree navigation cancels background work and clears pending delivery.
 - **Verify:** `completed` means the child answered. Check its evidence or diff. Read `outputFile` if the 40 KiB preview is insufficient. For `incomplete` (output limit), `failed` or `cancelled`, inspect partial results and side effects before retrying. Cancellation doesn't undo edits.

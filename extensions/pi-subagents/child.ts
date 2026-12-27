@@ -14,6 +14,7 @@ export interface AgentSessionLike {
 
 export interface SessionHandle {
   session: AgentSessionLike;
+  shutdown?: () => Promise<void>;
   model?: string;
   thinking?: ChildTask["thinking"];
 }
@@ -82,7 +83,7 @@ export class ChildRun {
     void this.abort();
   }
 
-  async steer(message: string, signal?: AbortSignal): Promise<void> {
+  async steer(message: string, signal?: AbortSignal): Promise<"handled" | "queued" | "sent"> {
     signal?.throwIfAborted();
     if (!this.startedPrompt && !this.end) {
       if (signal) {
@@ -100,7 +101,8 @@ export class ChildRun {
     }
     signal?.throwIfAborted();
     if (this.end || !this.session) throw new Error("Child is no longer running.");
-    await this.session.steer(message);
+    const disposition = await this.session.steer(message);
+    return disposition === "handled" || disposition === "queued" ? disposition : "sent";
   }
 
   private fail(error: unknown): void {
@@ -110,16 +112,24 @@ export class ChildRun {
   }
 
   private handleEvent(event: AgentSessionEvent): void {
-    if (this.end) {
-      // An abort during SDK input/auth preflight can precede the actual agent run.
-      if (event.type === "agent_start") void this.abort();
-      return;
-    }
-    if (event.type === "agent_settled" && event.aborted) {
-      this.end = { kind: "cancelled", message: "Child aborted." };
-      return;
+    if (!this.startedPrompt && (event.type === "agent_start" || event.type === "turn_start" ||
+      (event.type === "message_end" && event.message.role === "assistant"))) {
+      this.startedPrompt = true;
+      this.readiness.resolve();
     }
     try {
+      if (this.end) {
+        // Cancellation can precede agent_start, and final billing can follow abort.
+        if (event.type === "agent_start") void this.abort();
+        if (event.type === "message_end" || event.type === "compaction_end" || event.type === "entry_appended") {
+          this.events.accept(event);
+        }
+        return;
+      }
+      if (event.type === "agent_settled" && event.aborted) {
+        this.end = { kind: "cancelled", message: "Child aborted." };
+        return;
+      }
       if (this.events.accept(event)) this.progress();
     } catch (error) {
       this.fail(error);
@@ -129,18 +139,20 @@ export class ChildRun {
 
   private async execute(): Promise<ChildResult> {
     let unsubscribe: (() => void) | undefined;
+    let shutdown: SessionHandle["shutdown"];
     try {
       if (!this.end) this.progress();
       if (!this.end) {
-        const { session, model, thinking } = await this.options.createSession(this.task, this.sessionManager);
+        const handle = await this.options.createSession(this.task, this.sessionManager);
+        const { session, model, thinking } = handle;
+        shutdown = handle.shutdown;
         this.session = session;
         this.effectiveModel = model;
         this.effectiveThinking = thinking;
         if (!this.end) unsubscribe = session.subscribe(event => this.handleEvent(event));
         if (!this.end) {
-          this.startedPrompt = true;
-          this.readiness.resolve();
           await session.prompt(this.task.prompt);
+          this.startedPrompt = true;
         }
       }
     } catch (error) {
@@ -150,6 +162,7 @@ export class ChildRun {
       this.readiness.resolve();
       const session = this.session;
       this.session = undefined;
+      try { await shutdown?.(); } catch (error) { this.fail(error); }
       try { unsubscribe?.(); } catch (error) { this.fail(error); }
       try { await session?.dispose(); } catch (error) { this.fail(error); }
     }
