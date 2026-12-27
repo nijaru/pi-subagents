@@ -1,6 +1,6 @@
 {
   "name": "@nijaru/pi-subagents",
-  "version": "0.0.33",
+  "version": "0.0.34",
   "type": "module",
   "description": "In-process Pi delegation with fresh or forked sessions, background reports, steering and in-memory resume.",
   "keywords": [
