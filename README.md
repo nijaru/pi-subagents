@@ -6,7 +6,7 @@ Delegate a task to a Pi session running in the parent process. Start with a clea
 pi install npm:@nijaru/pi-subagents
 ```
 
-Restart Pi or use `/reload` after installation. Upgrading? See [Migration](#migration).
+Requires Pi 1.11.0 or newer. Restart Pi or use `/reload` after installation. Upgrading? See [Migration](#migration).
 
 ## Delegate
 
@@ -106,6 +106,8 @@ bun run check
 Pi loads TypeScript directly. Tests use deterministic session doubles and real SDK sessions against a local mock Chat Completions server. No live model calls are required.
 
 ## Migration
+
+The in-process runtime needs Pi 1.11.0 for model runtime disposal. Upgrade older hosts before delegating.
 
 From 0.0.33 and earlier:
 

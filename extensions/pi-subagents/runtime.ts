@@ -75,6 +75,9 @@ export class SubagentRuntime {
 
   private async models(): Promise<ModelRuntime> {
     if (this.injectedRuntime) return this.injectedRuntime;
+    if (typeof ModelRuntime.prototype.dispose !== "function") {
+      throw new Error("In-process subagents require Pi 1.11.0 or newer. Upgrade Pi and restart the session.");
+    }
     return this.ownedRuntime ??= ModelRuntime.create({ refreshOnCreate: true }).catch(error => {
       this.ownedRuntime = undefined;
       throw error;
