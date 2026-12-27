@@ -86,7 +86,7 @@ test("local inspection shows bounded shell activity; cancellation freezes only t
     h.session.emit({ ...call, type: "tool_execution_update",
       partialResult: { content: [{ type: "text", text: `\x1b[31mprivate-line-${i}\x1b[0m` }] } });
   }
-  expect(updates.filter(r => r.details.results[0]?.currentTool)).toHaveLength(2);
+  expect(updates.filter(r => r.details.results[0]?.currentTool)).toHaveLength(1);
   await h.command(id);
   expect(h.notices.at(-1)).toContain("make private-target");
   expect(h.notices.at(-1)).toContain("private-line-99");
@@ -95,8 +95,8 @@ test("local inspection shows bounded shell activity; cancellation freezes only t
   const stop = await h.control("stop", id);
   const result = await pending;
   expect(result.details.results[0]).toMatchObject({ status: "cancelled", currentTool: "bash",
-    lastUpdateAt: expect.any(Number), interruptedAt: expect.any(Number) });
-  expect(stop.content[0]!.text).toContain("before cancellation");
+    activityStartedAt: expect.any(Number), interruptedAt: expect.any(Number) });
+  expect(stop.content[0]!.text).toContain("last: bash");
   expect(JSON.stringify([status, stop, result, updates])).not.toContain("private-");
 });
 

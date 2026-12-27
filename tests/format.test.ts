@@ -58,7 +58,7 @@ test("report text renders completed, failed, running, and session states", () =>
   expect(summaryLine(baseResult())).toBe("sa-1 [completed] · 1s");
   expect(summaryLine(baseResult({ label: "review", model: "fixture/model", startedAt: 0, finishedAt: 250 }))).toBe('sa-1 "review" [completed] · 250ms · fixture/model');
   expect(summaryLine(baseResult({ status: "running", finishedAt: undefined, activity: "tool", currentTool: "read", startedAt: Date.now() }))).toContain("[running]");
-  expect(summaryLine(baseResult({ status: "running", finishedAt: undefined, activity: "tool", currentTool: "read", startedAt: Date.now() }))).toContain("tool (read)");
+  expect(summaryLine(baseResult({ status: "running", finishedAt: undefined, activity: "tool", currentTool: "read", startedAt: Date.now() }))).toContain("[running] · read");
   expect(reportText(baseResult({ label: "review" }))).toContain("ANSWER");
   expect(reportText(baseResult({ status: "failed", output: "PARTIAL", error: "provider died" }))).toContain("Error: provider died");
   expect(reportText(baseResult({ status: "failed", output: "PARTIAL", error: "provider died" }))).toContain("Partial output:\nPARTIAL");
@@ -97,37 +97,35 @@ test("stream reduces to final answer, excludes tool narration, and aggregates us
   expect(outcome.usage?.turns).toBe(1);
 });
 
-test("transitions are distinct from streaming activity and empty shell updates", () => {
+test("model phases share one operation clock without sending progress for each delta", () => {
   const events = new ChildEvents();
-  const delta = { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x" } } as const;
-  expect(events.accept(delta as any, 100)).toBe("transition");
-  expect(events.accept(delta as any, 120)).toBe("update");
-  expect(events.progress).toMatchObject({ activity: "text", activityStartedAt: 100, lastUpdateAt: 120 });
-  const call = { toolCallId: "b", toolName: "bash", args: {} };
-  expect(events.accept({ type: "tool_execution_start", ...call }, 200)).toBe("transition");
-  const update = { type: "tool_execution_update", ...call } as const;
-  expect(events.accept({ ...update, partialResult: { content: [] } }, 210)).toBe(false);
-  expect(events.progress.lastUpdateAt).toBeUndefined();
-  const output = { ...update, partialResult: { content: [{ type: "text", text: "ok" }] } };
-  expect(events.accept(output, 300)).toBe("transition");
-  expect(events.accept(output, 400)).toBe("update");
-  expect(events.progress).toMatchObject({ activityStartedAt: 200, lastUpdateAt: 400 });
+  events.accept({ type: "turn_start" } as any, 1000);
+  events.accept({ type: "message_update", assistantMessageEvent: { type: "thinking_start" } } as any, 2000);
+  const delta = { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x" } };
+  expect(events.accept(delta as any, 3000)).toBe(true);
+  expect(events.accept(delta as any, 4000)).toBe(false);
+  expect(events.progress).toEqual({ activity: "text", activityStartedAt: 1000 });
+  const row = baseResult({ status: "running", startedAt: 0, finishedAt: undefined, ...events.progress });
+  expect(summaryLine(row, 6000)).toContain("model 5s (text) · 6s total");
+  expect(summaryLine(row, 3600000)).toContain("model 59m 59s (text) · 1h 0m 0s total");
+  expect(summaryLine(row, 3601000)).toContain("model 1h 0m 0s (text) · 1h 0m 1s total");
 });
 
-test("same-name concurrent calls keep their own clocks; quiet is not a timeout", () => {
+test("parallel calls keep independent clocks and shell output only updates the inspector", () => {
   const events = new ChildEvents();
   const a = { toolCallId: "a", toolName: "bash", args: { command: "a" } };
   const b = { ...a, toolCallId: "b", args: { command: "b" } };
   events.accept({ ...a, type: "tool_execution_start" }, 1000);
   events.accept({ ...b, type: "tool_execution_start" }, 2000);
-  events.accept({ ...a, type: "tool_execution_update", partialResult: { content: [{ type: "text", text: "a" }] } }, 3000);
+  const output = { content: [{ type: "text", text: "10%\r20%\r30%\r" }] };
+  expect(events.accept({ ...a, type: "tool_execution_update", partialResult: output }, 3000)).toBe(false);
+  expect(events.tools.steps[0]!.tail).toBe("30%");
   const row = () => baseResult({ status: "running", startedAt: 0, finishedAt: undefined, ...events.progress });
-  expect(summaryLine(row(), 4000)).toContain("tool (bash +1) 2s · no output");
+  expect(summaryLine(row(), 4000)).toContain("bash 2s (+1) · 4s total");
   events.accept({ ...b, type: "tool_execution_end", result: {}, isError: false }, 5000);
-  expect(summaryLine(row(), 6000)).toContain("tool (bash) 5s · last output 3s ago");
-  expect(summaryLine(row(), 123000)).toContain("[running] · tool (bash) 2m 2s · quiet for 2m 0s");
+  expect(summaryLine(row(), 6000)).toContain("bash 5s · 6s total");
   const cancelled = { ...row(), status: "cancelled" as const, interruptedAt: 6000, finishedAt: 9000 };
-  expect(summaryLine(cancelled, 999000)).toContain("last: tool (bash) 5s · last output 3s before cancellation");
+  expect(summaryLine(cancelled, 999000)).toContain("last: bash 5s · 9s");
 });
 
 test("recent tool previews are bounded and hide likely credentials", () => {

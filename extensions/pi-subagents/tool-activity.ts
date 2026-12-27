@@ -8,14 +8,13 @@ const MAX_STEPS = 6;
 export interface ToolStep {
   name: string;
   startedAt: number;
-  updatedAt?: number;
   finishedAt?: number;
   failed?: boolean;
   preview?: string;
   tail?: string;
 }
 
-export function isShell(name?: string): boolean { return name === "bash" || name === "powershell"; }
+function isShell(name: string): boolean { return name === "bash" || name === "powershell"; }
 
 // Previews are local and opt-in. Suppress the whole excerpt on likely credentials;
 // guessing where a quoted value ends risks leaving part of it on screen.
@@ -55,11 +54,11 @@ export class ToolActivity {
       if (isShell(step.name)) {
         if (last?.type !== "text" || typeof last.text !== "string" || !last.text) return false;
         const tail = last.text.slice(-480).trimEnd();
-        const line = tail.lastIndexOf("\n");
+        const line = Math.max(tail.lastIndexOf("\n"), tail.lastIndexOf("\r"));
         step.tail = line < 0 && last.text.length > 480 ? "…" : excerpt(tail.slice(line + 1));
       }
-      step.updatedAt = now;
-      return true;
+      // Only the local inspector shows output. The public operation hasn't changed.
+      return false;
     }
     step.finishedAt = now;
     step.failed = event.isError;

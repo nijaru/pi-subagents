@@ -27,7 +27,6 @@ export class ChildRun {
   private startedPrompt = false;
   private end?: ChildEnd;
   private interruption?: ChildProgress & { interruptedAt: number };
-  private pendingProgress?: ReturnType<typeof setTimeout>;
   private session?: AgentSessionLike;
   private effectiveModel?: string;
   private effectiveThinking?: ChildTask["thinking"];
@@ -73,9 +72,6 @@ export class ChildRun {
   }
 
   private progress(): void {
-    clearTimeout(this.pendingProgress);
-    this.pendingProgress = undefined;
-    if (this.end) return;
     try { this.options.onProgress?.(this.snapshot()); } catch { /* UI failures cannot end child work. */ }
   }
 
@@ -84,7 +80,7 @@ export class ChildRun {
   }
 
   private markCancelled(message?: string): void {
-    this.interruption = { ...this.events.progress, interruptedAt: Date.now() };
+    this.interruption ??= { ...this.events.progress, interruptedAt: Date.now() };
     this.end = { kind: "cancelled", message };
   }
 
@@ -138,15 +134,15 @@ export class ChildRun {
         }
         return;
       }
+      // An SDK abort can end the assistant message before agent_settled.
+      if (event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "aborted") {
+        this.interruption = { ...this.events.progress, interruptedAt: Date.now() };
+      }
       if (event.type === "agent_settled" && event.aborted) {
         this.markCancelled("Child aborted.");
         return;
       }
-      const change = this.events.accept(event);
-      if (change === "transition") this.progress();
-      else if (change && this.options.onProgress && !this.pendingProgress) {
-        this.pendingProgress = setTimeout(() => this.progress(), 1000);
-      }
+      if (this.events.accept(event)) this.progress();
     } catch (error) {
       this.fail(error);
       void this.abort();
@@ -176,7 +172,6 @@ export class ChildRun {
     } catch (error) {
       this.fail(error);
     } finally {
-      clearTimeout(this.pendingProgress);
       this.end ??= { kind: "settled" };
       this.readiness.resolve();
       const session = this.session;
@@ -188,7 +183,7 @@ export class ChildRun {
     const outcome = this.events.finish(this.end, this.task.schema ? reply ?? null : undefined);
     return {
       ...this.metadata(), status: outcome.status, finishedAt: Date.now(),
-      ...this.interruption,
+      ...(outcome.status === "cancelled" ? this.interruption : undefined),
       ...finalizeOutput(outcome.output, this.handle),
       ...(outcome.error ? { error: boundedError(outcome.error) } : {}),
       ...(outcome.usage ? { usage: outcome.usage } : {}),

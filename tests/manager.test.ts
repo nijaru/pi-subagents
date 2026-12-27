@@ -116,13 +116,13 @@ test("a quiet TUI row redraws without parent events and stops its clock on dispo
     const ctx = { state: {}, invalidate() { rows = draw(true); } };
     const draw = (expanded: boolean) => renderDelegation(h.manager, result, { expanded, isPartial: true }, ctx).render(80).join("\n");
     let rows = draw(false);
-    expect(rows).toContain("no output");
+    expect(rows).toContain("bash");
     expect(rows).not.toContain("make test");
     now.mockReturnValue(latest.activityStartedAt! + 120000);
     expect(interval).toHaveBeenCalledTimes(1);
     const tick = interval.mock.calls[0]![0] as () => void;
     tick();
-    expect(rows).toContain("quiet for 2m 0s");
+    expect(rows).toContain("bash 2m 0s");
     expect(rows).toContain("make test");
     expect(interval).toHaveBeenCalledTimes(1);
     expect(updates).toHaveLength(count);
@@ -133,6 +133,21 @@ test("a quiet TUI row redraws without parent events and stops its clock on dispo
     interval.mockRestore();
     clear.mockRestore();
   }
+});
+
+test("SDK cancellation retains the operation before message_end and drains usage", async () => {
+  await using h = harness();
+  const run = h.manager.start({ ...fresh, prompt: "hold" });
+  await h.manager.steer(run.handle, "wait");
+  const { session } = h.calls[0]!;
+  session.emit({ type: "turn_start" } as any);
+  session.emit({ type: "message_update", assistantMessageEvent: { type: "thinking_start" } } as any);
+  session.emit({ type: "message_update", assistantMessageEvent: { type: "error" } } as any);
+  session.emit({ type: "message_end", message: { ...assistant(""), stopReason: "aborted" } });
+  session.emit({ type: "agent_settled", aborted: true });
+  session.release.resolve();
+  expect(await run.done).toMatchObject({ status: "cancelled", activity: "thinking", activityStartedAt: expect.any(Number),
+    interruptedAt: expect.any(Number), usage: { turns: 2, totalTokens: 10 } });
 });
 
 test("abort drains final usage without progress or changing cancellation", async () => {

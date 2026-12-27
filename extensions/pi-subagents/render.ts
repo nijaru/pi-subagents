@@ -4,7 +4,7 @@ import type { AgentToolResult, MessageRenderer, Theme } from "@earendil-works/pi
 import { Text, truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import type { SubagentManager } from "./manager.ts";
 import type { ToolStep } from "./tool-activity.ts";
-import { activityText, formatElapsed, summaryLine, turnCount, utf8Prefix } from "./format.ts";
+import { activityText, formatElapsed, runStats, summaryLine, utf8Prefix } from "./format.ts";
 import type { ChildResult } from "./types.ts";
 
 export function stripTerminalControls(value: string): string {
@@ -60,7 +60,7 @@ export function renderDelegation(manager: SubagentManager, result: AgentToolResu
   const run = options.isPartial && child ? manager.live(child.id) : undefined;
   if (!run) return renderChildResult(result, options);
 
-  // Redraw only this live row. Silence must not generate SDK events or refresh lastUpdateAt.
+  // Redraw this row without sending clock ticks through the parent session.
   if (!context.state.ticking) {
     context.state.ticking = true;
     const clock = setInterval(context.invalidate, 1000);
@@ -68,17 +68,12 @@ export function renderDelegation(manager: SubagentManager, result: AgentToolResu
     void run.done.then(() => clearInterval(clock), () => clearInterval(clock));
   }
   const current = run.snapshot();
-  const { usage } = current;
-  const rows = [
-    oneLine([current.id, activityText(current) || "starting"].join(" · ")),
-    [
-      `${formatElapsed(Math.max(0, Date.now() - current.startedAt))} elapsed`,
-      usage?.turns && turnCount(usage.turns),
-      usage?.totalTokens && `${usage.totalTokens.toLocaleString("en-US")} tok`,
-      current.model && oneLine(current.model),
-    ].filter(Boolean).join(" · "),
-  ];
-  if (options.expanded) rows.push(...toolRows(run.steps));
+  const now = Date.now();
+  const rows = [oneLine([current.id, activityText(current, now) || "starting", runStats(current, now)].join(" · "))];
+  if (options.expanded) {
+    if (current.model) rows.push(oneLine(current.model));
+    rows.push(...toolRows(run.steps));
+  }
   return lines(rows);
 }
 

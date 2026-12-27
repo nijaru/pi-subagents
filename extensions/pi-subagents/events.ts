@@ -4,7 +4,7 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { boundedError, truncateHeadTail, utf8Prefix, withCredentialHint } from "./format.ts";
 import { ToolActivity } from "./tool-activity.ts";
 import { MAX_STREAM_BLOCKS, MAX_STREAM_BYTES } from "./limits.ts";
-import { addUsage, emptyUsage, isUsage, textFromMessage, type ChildActivity, type ChildProgress, type ChildStatus, type UsageSummary } from "./types.ts";
+import { addUsage, emptyUsage, isUsage, operation, textFromMessage, type ChildActivity, type ChildProgress, type ChildStatus, type UsageSummary } from "./types.ts";
 
 export type ChildEnd =
   | { kind: "settled" }
@@ -34,7 +34,6 @@ export class ChildEvents {
   private get usage(): UsageSummary { return this.accumulated ??= emptyUsage(); }
   readonly tools = new ToolActivity();
   private since?: number;
-  private updated?: number;
   private _activity?: ChildActivity;
   private closed = false;
 
@@ -43,9 +42,9 @@ export class ChildEvents {
     const tool = this.tools.current;
     if (tool) return {
       activity: "tool" as const, currentTool: tool.name, activeTools: this.tools.count,
-      activityStartedAt: tool.startedAt, lastUpdateAt: tool.updatedAt,
+      activityStartedAt: tool.startedAt,
     };
-    return this.activity ? { activity: this.activity, activityStartedAt: this.since, lastUpdateAt: this.updated } : {};
+    return this.activity ? { activity: this.activity, activityStartedAt: this.since } : {};
   }
   get usageSnapshot(): UsageSummary | undefined {
     return this.accumulated && structuredClone(this.accumulated);
@@ -106,12 +105,10 @@ export class ChildEvents {
     this.errorMessage = undefined;
   }
 
-  /** Publish transitions immediately and coalesce timestamps on continuous streams. */
-  accept(event: AgentSessionEvent, now = Date.now()): "transition" | "update" | false {
+  /** Only operation or phase changes need a parent progress event. */
+  accept(event: AgentSessionEvent, now = Date.now()): boolean {
     if (this.closed) return false;
     const { activity } = this;
-    const current = this.tools.current;
-    const previousUpdate = current?.updatedAt;
     const turns = this.accumulated?.turns;
     switch (event.type) {
       case "turn_start": this.note("model"); break;
@@ -152,7 +149,7 @@ export class ChildEvents {
             break;
           case "thinking_start": case "thinking_delta": case "thinking_end": this.note("thinking"); break;
           case "start": case "toolcall_start": case "toolcall_delta": case "toolcall_end": this.note("model"); break;
-          case "done": case "error": this.note(); break;
+          // Keep the phase through the terminal delta; message_end carries the stop reason.
           default: return false;
         }
         break;
@@ -200,15 +197,9 @@ export class ChildEvents {
         break;
       default: return false;
     }
-    if (activity !== this.activity) {
-      this.since = now;
-      this.updated = undefined;
-    }
-    if (event.type === "message_update") this.updated = now;
-    if (activity !== this.activity || turns !== this.accumulated?.turns ||
-      event.type === "tool_execution_start" || event.type === "tool_execution_end" ||
-      (current && previousUpdate === undefined && current.updatedAt !== undefined)) return "transition";
-    return event.type === "tool_execution_update" || event.type === "message_update" ? "update" : false;
+    if (event.type === "turn_start" || operation(activity) !== operation(this.activity)) this.since = now;
+    return activity !== this.activity || turns !== this.accumulated?.turns ||
+      event.type === "tool_execution_start" || event.type === "tool_execution_end";
   }
 
   private visible(): string {

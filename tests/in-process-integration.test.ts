@@ -88,14 +88,14 @@ test("fresh SDK session completes with read defaults and no parent history", asy
   expect(h.requests[0]!.tools?.map(t => t.function.name).sort()).toEqual(["find", "grep", "ls", "read"]);
 });
 
-test("actual bash updates reach the local inspector but not serialized progress or reports", async () => {
+test("real shell output reaches the inspector but not serialized progress or reports", async () => {
   await using h = fixture("bash");
   const updates: unknown[] = [];
   const run = h.manager.start(resolveLaunch({ prompt: "run", tools: ["bash"] }, [], h.ctx),
     undefined, progress => updates.push(progress));
   const result = await run.done;
   expect(result.status).toBe("completed");
-  expect(updates).toContainEqual(expect.objectContaining({ currentTool: "bash", lastUpdateAt: expect.any(Number) }));
+  expect(updates).toContainEqual(expect.objectContaining({ currentTool: "bash", activityStartedAt: expect.any(Number) }));
   expect(h.manager.steps(run.handle)).toMatchObject([{ name: "bash", tail: "shell-sentinel", failed: false }]);
   expect(JSON.stringify([updates, result, h.manager.inspect(run.handle)])).not.toContain("shell-sentinel");
   h.manager.pruneFinished();

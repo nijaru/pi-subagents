@@ -5,9 +5,8 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isShell } from "./tool-activity.ts";
 import { MAX_ERROR_BYTES, MAX_INLINE_OUTPUT_BYTES } from "./limits.ts";
-import { failed, type ChildResult } from "./types.ts";
+import { failed, operation, type ChildResult } from "./types.ts";
 
 /** Return a UTF-8 prefix without splitting a code point. */
 export function utf8Prefix(value: string, maxBytes: number): string {
@@ -101,7 +100,7 @@ export function formatElapsed(elapsedMs: number): string {
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   if (minutes < 60) return `${minutes}m ${seconds}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${seconds}s`;
 }
 
 function age(start: number, end: number): string {
@@ -111,38 +110,31 @@ function age(start: number, end: number): string {
 export function activityText(result: ChildResult, now = Date.now()): string {
   if (!result.activity) return "";
   const end = result.interruptedAt ?? result.finishedAt ?? now;
-  const { activity, currentTool, activeTools, activityStartedAt, lastUpdateAt } = result;
-  const others = activeTools && activeTools > 1 ? ` +${activeTools - 1}` : "";
-  const name = currentTool ? `tool (${currentTool}${others})` : activity;
-  if (activityStartedAt === undefined) return name;
-  const shell = isShell(currentTool);
-  const silence = Math.max(0, end - (lastUpdateAt ?? activityStartedAt));
-  let update: string;
-  if (shell && silence >= 120_000) {
-    update = `quiet for ${formatElapsed(silence)}`;
-  } else if (lastUpdateAt !== undefined) {
-    const when = result.interruptedAt !== undefined ? "before cancellation" : "ago";
-    update = `last ${shell ? "output" : "update"} ${formatElapsed(silence)} ${when}`;
-  } else {
-    update = shell ? "no output" : "no updates";
-  }
-  return `${name} ${age(activityStartedAt, end)} · ${update}`;
+  const { activity, currentTool, activeTools, activityStartedAt } = result;
+  const name = currentTool ?? operation(activity);
+  const phase = name !== activity && !currentTool ? ` (${activity})` : "";
+  const others = activeTools && activeTools > 1 ? ` (+${activeTools - 1})` : "";
+  const duration = activityStartedAt === undefined ? "" : ` ${age(activityStartedAt, end)}`;
+  return name + duration + phase + others;
 }
 
-export function turnCount(turns: number): string {
-  return `${turns} turn${turns === 1 ? "" : "s"}`;
+export function runStats(result: ChildResult, now = Date.now()): string {
+  const duration = Number.isFinite(result.startedAt) ? age(result.startedAt, result.finishedAt ?? now) : "";
+  const { turns, totalTokens } = result.usage ?? {};
+  const running = result.status === "running";
+  return [
+    running ? `${duration} total` : duration,
+    (running || result.activity) && turns ? `${turns} turn${turns === 1 ? "" : "s"}` : "",
+    totalTokens ? `${totalTokens.toLocaleString("en-US")} tok` : "",
+  ].filter(Boolean).join(" · ");
 }
 
 export function summaryLine(result: ChildResult, now = Date.now()): string {
   const label = result.label ? ` "${result.label}"` : "";
   const running = result.status === "running";
-  const duration = Number.isFinite(result.startedAt) ? age(result.startedAt, result.finishedAt ?? now) : "";
   const activity = activityText(result, now);
-  const tokens = result.usage?.totalTokens;
   const details = [
-    activity && !running ? `last: ${activity}` : activity, running ? `${duration} elapsed` : duration,
-    (running || activity) && result.usage?.turns ? turnCount(result.usage.turns) : "",
-    tokens ? `${tokens.toLocaleString("en-US")} tok` : "",
+    activity && !running ? `last: ${activity}` : activity, runStats(result, now),
     result.model && result.thinking ? `${result.model} (${result.thinking})` : result.model,
     result.forked && "forked",
     result.resumedFrom && `from ${result.resumedFrom}`,

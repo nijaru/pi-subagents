@@ -8,6 +8,11 @@ export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export type ChildStatus = "running" | "completed" | "failed" | "cancelled" | "incomplete";
 export type ChildActivity = "model" | "thinking" | "text" | "tool" | "retry" | "compaction";
 
+/** Waiting, thinking and streaming text share one model operation clock. */
+export function operation(activity?: ChildActivity) {
+  return activity === "thinking" || activity === "text" ? "model" : activity;
+}
+
 // Optional fields added after our minimum Pi version.
 type ChildUsage = Usage & {
   imageOutput?: number;
@@ -57,7 +62,6 @@ export interface ChildProgress {
   currentTool?: string;
   activeTools?: number;
   activityStartedAt?: number;
-  lastUpdateAt?: number;
 }
 
 /** One bounded view of a child, for tool results, notifications, and status. */
