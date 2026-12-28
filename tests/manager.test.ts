@@ -135,6 +135,28 @@ test("a quiet TUI row redraws without parent events and stops its clock on dispo
   }
 });
 
+test("only defer automatic compaction after a successful agent end", async () => {
+  await using h = harness();
+  const run = h.manager.start({ ...fresh, prompt: "hold" });
+  await h.manager.steer(run.handle, "wait");
+  const { session } = h.calls[0]!;
+  const abort = spyOn(session, "abortCompaction");
+  const answer = assistant("done");
+  session.emit({ type: "compaction_start", reason: "threshold" });
+  session.emit({ type: "agent_end", messages: [{ ...answer, stopReason: "length" }], willRetry: false });
+  session.emit({ type: "compaction_start", reason: "overflow" });
+  session.emit({ type: "agent_end", messages: [answer], willRetry: false });
+  session.emit({ type: "compaction_start", reason: "manual" });
+  expect(abort).not.toHaveBeenCalled();
+  session.emit({ type: "compaction_start", reason: "overflow" });
+  expect(abort).toHaveBeenCalledTimes(1);
+  session.emit({ type: "agent_start" });
+  session.emit({ type: "compaction_start", reason: "threshold" });
+  expect(abort).toHaveBeenCalledTimes(1);
+  session.release.resolve();
+  expect((await run.done).status).toBe("completed");
+});
+
 test("SDK cancellation retains the operation before message_end and drains usage", async () => {
   await using h = harness();
   const run = h.manager.start({ ...fresh, prompt: "hold" });

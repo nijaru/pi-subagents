@@ -11,7 +11,7 @@ Delegate a deliverable the child can finish without checking back. State what it
 
 - **Fresh:** `subagent({prompt:"Trace quoted newlines through src/parser.ts. Return a minimal failing input and the responsible lines. Don't edit."})`. Include relevant facts: the child doesn't see your conversation. Defaults to `read`, `grep`, `find`, `ls`.
 - **Fork:** Add `fork: true` when the evidence is already in your branch. The child inherits the branch, system prompt and active non-delegation tools, including write access if active.
-- **Continue:** `subagent({resume:"sa-42", prompt:"Check CRLF too."})`. Use the latest finished handle, then use the new ID next time. Override `label`, `model`, `thinking` or `tools` as needed. Omit `fork` and `cwd`. History lives in memory only.
+- **Continue:** `subagent({resume:"sa-42", prompt:"Check CRLF too."})`. Use the latest finished handle, then use the new ID next time. Override `label`, `model`, `thinking` or `tools` as needed. Omit `fork` and `cwd`. History lives in memory only. Pi can compact it on resume rather than delaying the previous report.
 
 Explicit `tools` replace defaults. Use `[]` for reasoning only, or include `bash`, `powershell`, `edit` or `write` when needed. If a requested tool is missing in the child workspace, startup fails before the prompt. Children run in process and can't delegate. Tool lists aren't sandboxes. Check `subagent_control({action:"models"})` for model IDs and supported thinking levels.
 
