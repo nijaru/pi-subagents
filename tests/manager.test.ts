@@ -135,6 +135,28 @@ test("a quiet TUI row redraws without parent events and stops its clock on dispo
   }
 });
 
+test("live inspection follows an answer through compaction, continuation and disposal", async () => {
+  await using h = harness();
+  const run = h.manager.start({ ...fresh, prompt: "hold" });
+  await h.manager.steer(run.handle, "wait");
+  const { session } = h.calls[0]!;
+  const phase = () => h.manager.inspect(run.handle).activity;
+  expect(phase()).toBe("settling");
+  session.emit({ type: "compaction_start", reason: "threshold" });
+  expect(phase()).toBe("compaction");
+  session.emit({ type: "compaction_end", reason: "threshold", result: undefined, aborted: false, willRetry: false });
+  expect(phase()).toBe("settling");
+  session.emit({ type: "turn_start" });
+  expect(phase()).toBe("model");
+  session.emit({ type: "message_end", message: assistant("continued") });
+  const dispose = session.dispose.bind(session);
+  const duringDisposal: ChildResult["activity"][] = [];
+  session.dispose = () => { duringDisposal.push(phase()); dispose(); };
+  session.release.resolve();
+  expect(await run.done).toMatchObject({ status: "completed", output: "Answer: hold\n\ncontinued" });
+  expect(duringDisposal).toEqual(["cleanup"]);
+});
+
 test("SDK cancellation retains the operation before message_end and drains usage", async () => {
   await using h = harness();
   const run = h.manager.start({ ...fresh, prompt: "hold" });

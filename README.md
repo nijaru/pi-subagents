@@ -68,6 +68,8 @@ sa-42 · bash 10m 23s · 1h 25m 3s total · 28 turns · 742,662 tok
 
 The model clock spans waiting, thinking and streaming text. When tools run in parallel, the clock follows the newest active call and `+N` counts the others. The TUI redraws locally; neither elapsed time nor shell output sends progress messages to the parent.
 
+`settling` means the model answered but Pi may still compact history or start another turn. `compaction` identifies the summary step. `cleanup` means the prompt has returned and the child session is shutting down. The report follows disposal.
+
 Expand a running call in Pi or use `/subagents sa-42` to inspect up to six recent tools, including short command or path previews and the last line of shell output. These previews stay in memory and aren't included in parent progress, reports or model-facing status. Likely credentials are masked on a best-effort basis; previews can still contain sensitive data.
 
 `/subagents` lists runs. `/subagents stop sa-42` cancels one; the report records activity at cancellation, before cleanup. `/subagents clear` drops finished reports, previews, pending notifications and resume capability.

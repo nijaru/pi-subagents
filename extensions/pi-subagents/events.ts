@@ -173,7 +173,7 @@ export class ChildEvents {
           if (isUsage(message.usage)) addUsage(this.usage, message.usage);
           else if (this.streamingUsage) addUsage(this.usage, this.streamingUsage);
           this.streamingUsage = undefined;
-          this.note();
+          this.note(this.stopReason === "stop" ? "settling" : undefined);
         } else if (event.message?.role === "toolResult" && isUsage(event.message.usage)) {
           addUsage(this.usage, event.message.usage);
         } else {
@@ -189,7 +189,7 @@ export class ChildEvents {
       case "auto_retry_end": this.note(); break;
       case "compaction_end":
         if (isUsage(event.result?.usage)) addUsage(this.usage, event.result.usage);
-        this.note();
+        this.note(this.stopReason === "stop" ? "settling" : undefined);
         break;
       case "tool_execution_start": case "tool_execution_update": case "tool_execution_end":
         if (!this.tools.accept(event, now)) return false;
