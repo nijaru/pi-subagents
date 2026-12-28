@@ -1,5 +1,4 @@
 /** Canonical resource limits. No exposed timeout budgets. */
-export const QUIET_WARNING_MS = 5 * 60_000;
 export const MAX_CONCURRENCY = 4;
 export const MAX_WORKSPACES = 16;
 export const MAX_RETAINED = 32;

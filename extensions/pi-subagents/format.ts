@@ -123,7 +123,6 @@ export function runStats(result: ChildResult, now = Date.now()): string {
   const { turns, totalTokens } = result.usage ?? {};
   const running = result.status === "running";
   return [
-    running && result.quietSince !== undefined ? `no events for ${age(result.quietSince, now)}` : "",
     running ? `${duration} total` : duration,
     (running || result.activity) && turns ? `${turns} turn${turns === 1 ? "" : "s"}` : "",
     totalTokens ? `${totalTokens.toLocaleString("en-US")} tok` : "",

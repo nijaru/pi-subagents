@@ -92,7 +92,7 @@ test("real shell output reaches the inspector but not serialized progress or rep
   await using h = fixture("bash");
   const updates: unknown[] = [];
   const run = h.manager.start(resolveLaunch({ prompt: "run", tools: ["bash"] }, [], h.ctx),
-    undefined, { onProgress: progress => updates.push(progress) });
+    undefined, progress => updates.push(progress));
   const result = await run.done;
   expect(result.status).toBe("completed");
   expect(updates).toContainEqual(expect.objectContaining({ currentTool: "bash", activityStartedAt: expect.any(Number) }));

@@ -66,9 +66,7 @@ A blocking call shows the current operation and the whole run on separate clocks
 sa-42 · bash 10m 23s · 1h 25m 3s total · 28 turns · 742,662 tok
 ```
 
-The model clock spans waiting, thinking and streaming text. When tools run in parallel, the clock follows the newest active call and `+N` counts the others. The TUI redraws locally without sending clock ticks to the parent.
-
-After five minutes without a child session event, Pi warns once and status shows `no events for …`. The next event clears the warning and resets the clock, even if it's another thinking delta or more shell output. A silent build can still be healthy. Inspect before using `/subagents stop sa-42`; silence never cancels or retries a run.
+The model clock spans waiting, thinking and streaming text. When tools run in parallel, the clock follows the newest active call and `+N` counts the others. The TUI redraws locally; neither elapsed time nor shell output sends progress messages to the parent.
 
 Expand a running call in Pi or use `/subagents sa-42` to inspect up to six recent tools, including short command or path previews and the last line of shell output. These previews stay in memory and aren't included in parent progress, reports or model-facing status. Likely credentials are masked on a best-effort basis; previews can still contain sensitive data.
 

@@ -110,15 +110,9 @@ export default function (pi: ExtensionAPI) {
         throw new Error("Background work requires a live TUI or RPC session. Omit background for blocking delegation. No child started.");
       }
       const options = resolveLaunch(params, pi.getActiveTools(), ctx);
-      const started = manager.start(options, signal, {
-        parentRegistry: ctx.modelRegistry,
-        onProgress: onUpdate ? child => onUpdate(toolResult([child], summaryLine(child))) : undefined,
-        onQuiet: child => {
-          if (ctx.hasUI) ctx.ui.notify(stripTerminalControls(
-            `${summaryLine(child)}\nInspect with /subagents ${child.id} or cancel with /subagents stop ${child.id}.`,
-          ), "warning");
-        },
-      });
+      const started = manager.start(options, signal, onUpdate
+        ? (child) => onUpdate(toolResult([child], summaryLine(child)))
+        : undefined, ctx.modelRegistry);
       if (options.background) {
         const label = started.snapshot.label ? ` (${started.snapshot.label})` : "";
         return toolResult([started.snapshot], `Started child ${started.handle}${label} in the background. Its report will be delivered here when it finishes.`);

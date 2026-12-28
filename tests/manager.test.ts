@@ -1,7 +1,6 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { SubagentManager } from "../extensions/pi-subagents/manager.ts";
-import { summaryLine } from "../extensions/pi-subagents/format.ts";
 import { renderDelegation } from "../extensions/pi-subagents/render.ts";
 import type { ChildResult, ChildTask } from "../extensions/pi-subagents/types.ts";
 import { assistant, FakeSession } from "./fixtures/session.ts";
@@ -100,51 +99,10 @@ test("prompt preflight rejection restores the prior tip and releases steering wa
   expect(h.calls[2]!.task.tools).toEqual(["read"]);
 });
 
-for (const background of [false, true]) {
-  test(`warn once per silence, not per long operation (background=${background})`, async () => {
-    jest.useFakeTimers();
-    try {
-      await using h = harness();
-      const warnings: ChildResult[] = [];
-      const updates: ChildResult[] = [];
-      const run = h.manager.start({ ...fresh, prompt: "hold", background }, undefined, {
-        onQuiet: row => warnings.push(row),
-        onProgress: row => updates.push(row),
-      });
-      await h.manager.steer(run.handle, "wait");
-      const { session } = h.calls[0]!;
-      const delta = () => session.emit({ type: "message_update", assistantMessageEvent: { type: "thinking_delta" } } as any);
-      delta();
-      const count = updates.length;
-      const minute = 60_000;
-      jest.advanceTimersByTime(4 * minute);
-      delta();
-      jest.advanceTimersByTime(4 * minute);
-      expect(warnings).toHaveLength(0);
-      expect(updates).toHaveLength(count);
-      jest.advanceTimersByTime(minute);
-      expect(summaryLine(h.manager.inspect(run.handle))).toContain("no events for 5m");
-      jest.advanceTimersByTime(6 * minute);
-      expect(warnings).toHaveLength(1);
-      delta();
-      expect(h.manager.inspect(run.handle).quietSince).toBeUndefined();
-      expect(updates).toHaveLength(background ? 0 : count + 2);
-      jest.advanceTimersByTime(5 * minute);
-      expect(warnings).toHaveLength(2);
-      session.release.resolve();
-      expect((await run.done).status).toBe("completed");
-      jest.advanceTimersByTime(6 * minute);
-      expect(warnings).toHaveLength(2);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-}
-
 test("a quiet TUI row redraws without parent events and stops its clock on disposal", async () => {
   await using h = harness();
   const updates: ChildResult[] = [];
-  const run = h.manager.start({ ...fresh, prompt: "hold" }, undefined, { onProgress: result => updates.push(result) });
+  const run = h.manager.start({ ...fresh, prompt: "hold" }, undefined, result => updates.push(result));
   await h.manager.steer(run.handle, "wait");
   const session = h.calls[0]!.session;
   session.emit({ type: "tool_execution_start", toolCallId: "b", toolName: "bash", args: { command: "make test" } });
@@ -195,7 +153,7 @@ test("SDK cancellation retains the operation before message_end and drains usage
 test("abort drains final usage without progress or changing cancellation", async () => {
   await using h = harness();
   const progress: ChildResult[] = [];
-  const run = h.manager.start({ ...fresh, prompt: "hold" }, undefined, { onProgress: result => progress.push(result) });
+  const run = h.manager.start({ ...fresh, prompt: "hold" }, undefined, result => progress.push(result));
   await h.manager.steer(run.handle, "wait");
   const { session } = h.calls[0]!;
   const before = progress.length;

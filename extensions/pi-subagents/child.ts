@@ -1,6 +1,5 @@
 /** Owns one in-process session from creation through steering, cancellation, and disposal. */
 import type { AgentSessionEvent, SessionManager } from "@earendil-works/pi-coding-agent";
-import { QUIET_WARNING_MS } from "./limits.ts";
 import { ChildEvents, type ChildEnd } from "./events.ts";
 import { boundedError, finalizeOutput } from "./format.ts";
 import type { ChildProgress, ChildResult, ChildTask } from "./types.ts";
@@ -25,14 +24,6 @@ export class ChildRun {
   private readonly events = new ChildEvents();
   private readonly readiness = Promise.withResolvers<void>();
   private readonly startedAt = Date.now();
-  private lastEventAt = this.startedAt;
-  private quiet = false;
-  private readonly watchdog = setTimeout(() => {
-    if (this.end) return;
-    this.quiet = true;
-    this.progress();
-    try { this.options.onQuiet?.(this.snapshot()); } catch { /* Advisory only. */ }
-  }, QUIET_WARNING_MS).unref();
   private startedPrompt = false;
   private end?: ChildEnd;
   private interruption?: ChildProgress & { interruptedAt: number };
@@ -49,7 +40,6 @@ export class ChildRun {
     private readonly sessionManager: SessionManager,
     private readonly options: {
       createSession: (task: ChildTask, sessionManager: SessionManager) => Promise<SessionHandle>;
-      onQuiet?: (result: ChildResult) => void;
       onProgress?: (result: ChildResult) => void;
     },
   ) {}
@@ -77,7 +67,6 @@ export class ChildRun {
     return {
       ...this.metadata(), status: "running",
       ...this.events.progress,
-      ...(this.quiet ? { quietSince: this.lastEventAt } : {}),
       ...(usageSnapshot ? { usage: usageSnapshot } : {}),
     };
   }
@@ -145,11 +134,6 @@ export class ChildRun {
         }
         return;
       }
-      // Even same-phase deltas and tool output count, without forwarding each one.
-      const resumed = this.quiet;
-      this.quiet = false;
-      this.lastEventAt = Date.now();
-      this.watchdog.refresh();
       // An SDK abort can end the assistant message before agent_settled.
       if (event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "aborted") {
         this.interruption = { ...this.events.progress, interruptedAt: Date.now() };
@@ -158,7 +142,7 @@ export class ChildRun {
         this.markCancelled("Child aborted.");
         return;
       }
-      if (this.events.accept(event, this.lastEventAt) || resumed) this.progress();
+      if (this.events.accept(event)) this.progress();
     } catch (error) {
       this.fail(error);
       void this.abort();
@@ -188,7 +172,6 @@ export class ChildRun {
     } catch (error) {
       this.fail(error);
     } finally {
-      clearTimeout(this.watchdog);
       this.end ??= { kind: "settled" };
       this.readiness.resolve();
       const session = this.session;

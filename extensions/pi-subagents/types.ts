@@ -66,7 +66,6 @@ export interface ChildProgress {
 
 /** One bounded view of a child, for tool results, notifications, and status. */
 export interface ChildResult extends ChildProgress {
-  quietSince?: number;
   id: string;
   label?: string;
   status: ChildStatus;
