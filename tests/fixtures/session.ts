@@ -42,7 +42,6 @@ export class FakeSession implements AgentSessionLike {
     if (this.hold) await this.release.promise;
   }
   async steer(message: string) { this.corrections.push(message); return "queued"; }
-  abortCompaction() {}
   abort() { this.aborted = true; this.release.resolve(); }
   dispose() { this.disposed = true; }
 }

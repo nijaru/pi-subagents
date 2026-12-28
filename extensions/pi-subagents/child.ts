@@ -8,7 +8,6 @@ export interface AgentSessionLike {
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
   prompt(message: string): Promise<void>;
   steer(message: string): Promise<unknown>;
-  abortCompaction(): void;
   abort(): void | Promise<void>;
   dispose(): void | Promise<void>;
 }
@@ -25,7 +24,6 @@ export class ChildRun {
   private readonly events = new ChildEvents();
   private readonly readiness = Promise.withResolvers<void>();
   private readonly startedAt = Date.now();
-  private answered = false;
   private startedPrompt = false;
   private end?: ChildEnd;
   private interruption?: ChildProgress & { interruptedAt: number };
@@ -134,17 +132,6 @@ export class ChildRun {
         if (event.type === "message_end" || event.type === "compaction_end" || event.type === "entry_appended") {
           this.events.accept(event);
         }
-        return;
-      }
-      // Pi can compact after agent_end, before prompt resolves. A resumed
-      // session checks the same history before its next request.
-      if (event.type === "agent_start") this.answered = false;
-      if (event.type === "agent_end") {
-        const last = event.messages.at(-1);
-        this.answered = last?.role === "assistant" && last.stopReason === "stop";
-      }
-      if (event.type === "compaction_start" && this.answered && event.reason !== "manual") {
-        this.session?.abortCompaction();
         return;
       }
       // An SDK abort can end the assistant message before agent_settled.

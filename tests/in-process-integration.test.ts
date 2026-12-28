@@ -13,7 +13,7 @@ interface RequestBody {
   tools?: { function: { name: string } }[];
 }
 
-function fixture(mode: "hold" | "reply" | "length" | "invalid" | "bash" | "compact" | "text" = "text") {
+function fixture(mode: "hold" | "reply" | "length" | "invalid" | "bash" | "text" = "text") {
   const requests: RequestBody[] = [];
   const received = Promise.withResolvers<void>();
   const disconnected = Promise.withResolvers<void>();
@@ -27,11 +27,10 @@ function fixture(mode: "hold" | "reply" | "length" | "invalid" | "bash" | "compa
         request.signal.addEventListener("abort", () => disconnected.resolve(), { once: true });
         await disconnected.promise;
       }
-      const input = mode === "compact" && requests.length === 2 ? 125000 : 17;
       const chunk = (delta: unknown, finish_reason: string | null) => `data: ${JSON.stringify({
         id: "completion", object: "chat.completion.chunk", created: 0, model: "model",
         choices: [{ index: 0, delta, finish_reason }],
-        usage: finish_reason ? { prompt_tokens: input, completion_tokens: 4, total_tokens: input + 4 } : undefined,
+        usage: finish_reason ? { prompt_tokens: 17, completion_tokens: 4, total_tokens: 21 } : undefined,
       })}\n\n`;
       const structured = mode === "reply" || mode === "length" || mode === "invalid";
       const call = (structured || mode === "bash") && requests.length === 1;
@@ -157,18 +156,6 @@ test("resume sends the previous exchange with the follow-up and honors a tool ov
   expect(messages.slice(-3).map(m => m.role)).toEqual(["user", "assistant", "user"]);
   expect(JSON.stringify(messages)).toMatch(/remember this.*Reply 1.*follow up/);
   expect(tools ?? []).toEqual([]);
-});
-
-test("a final answer returns before automatic compaction; resume compacts before continuing", async () => {
-  await using h = fixture("compact");
-  const first = await h.start({ prompt: "earlier context" }).done;
-  // Keep the final turn larger than Pi's recent-history budget so the first can be summarized.
-  const second = await h.start({ resume: first.id, prompt: "x".repeat(90_000) }).done;
-  expect(second).toMatchObject({ status: "completed", output: "Reply 2" });
-  expect(h.requests).toHaveLength(2);
-  const next = await h.start({ resume: second.id, prompt: "continue" }).done;
-  expect(next).toMatchObject({ status: "completed", output: "Reply 4" });
-  expect(JSON.stringify(h.requests[3]!.messages)).toMatch(/Reply 3.*continue/);
 });
 
 test("aborting a blocking child interrupts the actual HTTP request", async () => {

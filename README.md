@@ -34,7 +34,7 @@ The call returns a handle such as `sa-42`. When the parent is busy, reports join
 
 ## Continue in memory
 
-Call `subagent` with **`resume`** and the latest finished handle. No advance setup is needed. After a final answer, the child returns its report without waiting for automatic history compaction. Pi checks whether to compact before continuing on resume.
+Call `subagent` with **`resume`** and the latest finished handle. No advance setup is needed.
 
 ```json
 {"resume":"sa-42","prompt":"Which of those exits can leave the connection open? Verify with a test.","tools":["read","bash"],"label":"verify exits"}
