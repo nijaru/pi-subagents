@@ -6,7 +6,7 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
 export type ChildStatus = "running" | "completed" | "failed" | "cancelled" | "incomplete";
-export type ChildActivity = "model" | "thinking" | "text" | "tool" | "retry" | "compaction" | "settling" | "cleanup";
+export type ChildActivity = "model" | "thinking" | "text" | "tool" | "retry" | "compaction";
 
 /** Waiting, thinking and streaming text share one model operation clock. */
 export function operation(activity?: ChildActivity) {

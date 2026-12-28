@@ -25,7 +25,6 @@ export class ChildRun {
   private readonly readiness = Promise.withResolvers<void>();
   private readonly startedAt = Date.now();
   private startedPrompt = false;
-  private cleanupStartedAt?: number;
   private end?: ChildEnd;
   private interruption?: ChildProgress & { interruptedAt: number };
   private session?: AgentSessionLike;
@@ -67,8 +66,7 @@ export class ChildRun {
     const { usageSnapshot } = this.events;
     return {
       ...this.metadata(), status: "running",
-      ...(this.cleanupStartedAt === undefined ? this.events.progress :
-        { activity: "cleanup" as const, activityStartedAt: this.cleanupStartedAt }),
+      ...this.events.progress,
       ...(usageSnapshot ? { usage: usageSnapshot } : {}),
     };
   }
@@ -178,7 +176,6 @@ export class ChildRun {
       this.readiness.resolve();
       const session = this.session;
       this.session = undefined;
-      this.cleanupStartedAt = Date.now();
       try { await shutdown?.(); } catch (error) { this.fail(error); }
       try { unsubscribe?.(); } catch (error) { this.fail(error); }
       try { await session?.dispose(); } catch (error) { this.fail(error); }
