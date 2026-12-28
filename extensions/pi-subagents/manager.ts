@@ -26,7 +26,13 @@ export class SubagentManager {
 
   constructor(private readonly hooks: ManagerHooks) {}
 
-  start(options: LaunchOptions, signal?: AbortSignal, onProgress?: (result: ChildResult) => void, parentRegistry?: ModelRegistry) {
+  start(options: LaunchOptions, signal?: AbortSignal, {
+    onProgress, onQuiet, parentRegistry,
+  }: {
+    onProgress?: (result: ChildResult) => void;
+    onQuiet?: (result: ChildResult) => void;
+    parentRegistry?: ModelRegistry;
+  } = {}) {
     if (signal?.aborted) throw new Error("Subagent cancelled.");
     if (this.closed) throw new Error("The parent session is closing; no new children can start.");
     if (this.active.size >= MAX_CONCURRENCY) throw new Error(`Too many active subagents (maximum ${MAX_CONCURRENCY}).`);
@@ -68,6 +74,7 @@ export class SubagentManager {
 
     const run = new ChildRun(Object.freeze(task), handle, sessionManager, {
       createSession: (child, session) => this.hooks.createSession(child, session, parentRegistry),
+      onQuiet,
       onProgress: background ? undefined : onProgress,
     });
     const active = { run, notify: background };
